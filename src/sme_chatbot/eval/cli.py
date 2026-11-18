@@ -36,7 +36,7 @@ from sme_chatbot.eval.tracing import make_tracer
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_DOMAIN = "documents"
+DEFAULT_DOMAIN = config.DOCUMENTS_DOMAIN_KEY
 
 
 def build_arg_parser() -> argparse.ArgumentParser:

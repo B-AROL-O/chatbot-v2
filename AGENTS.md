@@ -235,7 +235,8 @@ See `TODO.md`:
 
 4. **Thinking block stripping** — Qwen3 chain-of-thought is stripped before yielding tokens; because the loop now yields deltas (not the cumulative string), stripping buffers inside an open `<think>` block until it closes rather than regexing the whole string at once.
 
-5. **Italian terminology** — Column names, type codes, and domain vocabulary are Italian. `matricola`, `cdo_esportata`, `codice_campione` etc. are proper nouns in the domain. Do not translate them or rename columns without updating ALL ETL mappings.
+5. **Documents domain identity is configurable** — `DOCUMENTS_DOMAIN_KEY` (default `documents`), `DOCUMENTS_DOMAIN_TITLE` and `DOCUMENTS_SYSTEM_PROMPT_FILE` rename the domain and replace its system prompt without forking (`build_documents_domain` in `core/domains.py`). Never hard-code the key `"documents"`; use `config.DOCUMENTS_DOMAIN_KEY`.
+6. **Italian terminology** — Column names, type codes, and domain vocabulary are Italian. `matricola`, `cdo_esportata`, `codice_campione` etc. are proper nouns in the domain. Do not translate them or rename columns without updating ALL ETL mappings.
 
 6. **Data path convention** — All data lives under `data/`:
    - `data/cdo.db` — SQLite database

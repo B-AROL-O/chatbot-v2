@@ -14,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
+from sme_chatbot import config
 from sme_chatbot.tools import TOOL_DEFINITIONS as _CDO_TOOL_DEFINITIONS
 from sme_chatbot.tools import dispatch as _cdo_dispatch
 from sme_chatbot.tools.docsvc_rag import TOOL_DEFINITIONS as _DOCUMENTS_TOOL_DEFINITIONS
@@ -35,6 +36,7 @@ __all__ = [
     "DOMAINS",
     "MANUALS_SYSTEM_PROMPT",
     "DomainConfig",
+    "build_documents_domain",
     "documents_domain_for",
     "make_documents_dispatch",
 ]
@@ -173,7 +175,8 @@ def documents_domain_for(
     searches other machines' manuals.
     """
     serial = resolve_serial(message, history)
-    prompt = DOCUMENTS_SYSTEM_PROMPT
+    base = DOMAINS[config.DOCUMENTS_DOMAIN_KEY]
+    prompt = base.system_prompt
     if serial:
         prompt += (
             f"\n\nMachine in scope for this conversation: matricola {serial}, "
@@ -194,7 +197,7 @@ def documents_domain_for(
             "(matricola) it is, ending your reply with that question."
         )
     return replace(
-        DOMAINS["documents"],
+        base,
         system_prompt=prompt,
         dispatch=make_documents_dispatch(identity, default_serial=serial),
         # Only with a machine in scope: without one the prompt says not to search yet. The
@@ -224,14 +227,38 @@ DOMAINS: dict[str, DomainConfig] = {
     # per-request DomainConfig with `dispatch=make_documents_dispatch(identity)`
     # (re-exported here) so tool calls are scoped to the caller's
     # RequestIdentity without the LLM ever seeing or controlling it.
-    "documents": DomainConfig(
-        key="documents",
-        title="Document Library Assistant",
-        system_prompt=DOCUMENTS_SYSTEM_PROMPT,
+    # Registered below under `config.DOCUMENTS_DOMAIN_KEY`, "documents" by default.
+}
+
+
+def build_documents_domain(key: str, title: str = "", prompt_file: str = "") -> DomainConfig:
+    """The documents domain under ``key``, with an optional title and system prompt file.
+
+    A deployment over its own kind of document (service reports, say) names the domain for
+    its content and supplies its prompt as a file, without forking the core. The prompt
+    file replaces ``DOCUMENTS_SYSTEM_PROMPT``; ``documents_domain_for`` still appends the
+    per-request machine scoping to it.
+    """
+    prompt = DOCUMENTS_SYSTEM_PROMPT
+    if prompt_file:
+        with open(prompt_file, encoding="utf-8") as f:
+            prompt = f.read().strip()
+        if not prompt:
+            raise ValueError(f"DOCUMENTS_SYSTEM_PROMPT_FILE {prompt_file!r} is empty")
+    return DomainConfig(
+        key=key,
+        title=title or "Document Library Assistant",
+        system_prompt=prompt,
         tool_definitions=_DOCUMENTS_TOOL_DEFINITIONS,
         dispatch=_documents_dispatch,
-    ),
-}
+    )
+
+
+DOMAINS[config.DOCUMENTS_DOMAIN_KEY] = build_documents_domain(
+    config.DOCUMENTS_DOMAIN_KEY,
+    config.DOCUMENTS_DOMAIN_TITLE,
+    config.DOCUMENTS_SYSTEM_PROMPT_FILE,
+)
 
 # `make_documents_dispatch` (imported above from tools.docsvc_rag) is
 # re-exported from this module for the API layer (WP3): build an

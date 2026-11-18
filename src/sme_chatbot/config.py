@@ -124,6 +124,19 @@ CHROMA_CDO_COLLECTION = os.environ.get("CHROMA_CDO_COLLECTION", "cdo_docs")
 CHROMA_MANUALS_COLLECTION = os.environ.get("CHROMA_MANUALS_COLLECTION", "manuals")
 CHROMA_DOCSVC_COLLECTION = os.environ.get("CHROMA_DOCSVC_COLLECTION", "docsvc")
 
+# --- Documents domain identity ----------------------------------------------
+
+# The documents domain is served under this key (the `domain` of POST /chat/message and
+# the eval runner's default), so a deployment over another kind of document can name it
+# for its content, e.g. "tsr". The built-in domain is the one registered as "documents".
+DOCUMENTS_DOMAIN_KEY = os.environ.get("DOCUMENTS_DOMAIN_KEY", "").strip() or "documents"
+# Title shown for it. Empty = "Document Library Assistant".
+DOCUMENTS_DOMAIN_TITLE = os.environ.get("DOCUMENTS_DOMAIN_TITLE", "").strip()
+# UTF-8 text file whose content replaces the built-in system prompt of the documents
+# domain. The backend still appends the machine-in-scope paragraph to it on every
+# request. Empty = the built-in prompt. A missing file stops the backend at startup.
+DOCUMENTS_SYSTEM_PROMPT_FILE = os.environ.get("DOCUMENTS_SYSTEM_PROMPT_FILE", "").strip()
+
 # --- Retrieval (documents domain) -------------------------------------------
 
 # "hybrid" (dense + BM25 fused, the default) or "dense" (the pre-0.8 behaviour).

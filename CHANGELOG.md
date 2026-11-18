@@ -13,6 +13,8 @@ and their history is not carried over.
 - Three data domains: CDO records (read-only SQL + semantic search), machine
   manuals, and a DocumentService library with hybrid dense + BM25 retrieval and
   query-time access filtering
+- The documents domain's key, title and system prompt are configurable
+  (`DOCUMENTS_DOMAIN_KEY`, `DOCUMENTS_DOMAIN_TITLE`, `DOCUMENTS_SYSTEM_PROMPT_FILE`)
 - Automated eval runner (`sme-chatbot-eval`) and retrieval benchmark
   (`sme-chatbot-eval-retrieval`) for golden question sets
 - Docker images for `linux/amd64` and `linux/arm64`, with optional log shipping

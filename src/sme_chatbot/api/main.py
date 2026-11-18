@@ -127,7 +127,7 @@ def create_app() -> FastAPI:
 
         history = [m.model_dump() for m in req.history]
         setup_started = time.perf_counter()
-        if domain.key == "documents":
+        if domain.key == config.DOCUMENTS_DOMAIN_KEY:
             # Per-request: binds the caller's identity into the tools (the
             # access gate) and the matricola named in the conversation.
             domain = documents_domain_for(identity, req.message, history)

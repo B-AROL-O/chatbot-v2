@@ -42,3 +42,38 @@ def test_documents_domain_defines_a_pre_search_only_with_a_serial(monkeypatch):
     )
     monkeypatch.setattr(domains, "resolve_serial", lambda message, history=None: None)
     assert domains.documents_domain_for(RequestIdentity(), "Quanto pesa?").pre_search is None
+
+
+def test_build_documents_domain_defaults():
+    domain = domains.build_documents_domain("documents")
+    assert domain.key == "documents"
+    assert domain.title == "Document Library Assistant"
+    assert domain.system_prompt == domains.DOCUMENTS_SYSTEM_PROMPT
+
+
+def test_build_documents_domain_takes_key_title_and_prompt_file(tmp_path):
+    prompt = tmp_path / "tsr.md"
+    prompt.write_text("You answer from service reports.\n", encoding="utf-8")
+    domain = domains.build_documents_domain("tsr", "TSR Assistant", str(prompt))
+    assert (domain.key, domain.title) == ("tsr", "TSR Assistant")
+    assert domain.system_prompt == "You answer from service reports."
+
+
+def test_build_documents_domain_rejects_an_empty_prompt_file(tmp_path):
+    import pytest
+
+    prompt = tmp_path / "empty.md"
+    prompt.write_text("\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="empty"):
+        domains.build_documents_domain("tsr", prompt_file=str(prompt))
+
+
+def test_documents_domain_for_follows_the_configured_key(monkeypatch):
+    from sme_chatbot import config
+
+    monkeypatch.setattr(config, "DOCUMENTS_DOMAIN_KEY", "tsr")
+    monkeypatch.setitem(domains.DOMAINS, "tsr", domains.build_documents_domain("tsr", "TSR"))
+    monkeypatch.setattr(domains, "resolve_serial", lambda message, history=None: None)
+    domain = domains.documents_domain_for(RequestIdentity(), "Quanto pesa?")
+    assert domain.key == "tsr"
+    assert domain.title == "TSR"
