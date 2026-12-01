@@ -28,7 +28,14 @@ from pathlib import Path
 from sme_chatbot import config
 from sme_chatbot.eval import RUNNER_VERSION
 from sme_chatbot.eval.client import BackendUnavailable, EvalClient
-from sme_chatbot.eval.dataset import DatasetError, NoMatchError, discover_datasets, load_dataset, parse_only
+from sme_chatbot.eval.dataset import (
+    DatasetError,
+    EvalDataset,
+    NoMatchError,
+    discover_datasets,
+    load_dataset,
+    parse_only,
+)
 from sme_chatbot.eval.judge import JudgeUnavailable, LlmJudge
 from sme_chatbot.eval.report import build_run_header, load_results_json, run_directory, write_all
 from sme_chatbot.eval.runner import VERDICT_ORDER, EvalResult, rescore, run_dataset
@@ -185,6 +192,23 @@ def _rescore_run(args: argparse.Namespace, dataset, name_suffix: str, items) -> 
     return 0
 
 
+def _warn_unscorable(dataset: EvalDataset, *, judge: bool) -> None:
+    """Name the items no check can decide, and the ones only a judge can.
+
+    Warnings, not errors: a question that arrives in the as-received CSV must
+    not block runs. The golden-set test is what fails on them.
+    """
+    unscorable = [item.id for item in dataset.items if not item.is_scorable]
+    if unscorable:
+        print(
+            f"warning : {len(unscorable)} item(s) have no anchor, rubric row or behavioural expectation "
+            f"and will be '?': {', '.join(unscorable)}"
+        )
+    judged = [item.id for item in dataset.items if item.judge_required]
+    if judged and not judge:
+        print(f"warning : {len(judged)} item(s) need --judge, else '?': {', '.join(judged)}")
+
+
 def _make_judge(args: argparse.Namespace) -> LlmJudge | None:
     """Build and probe the judge, or return ``None`` without ``--judge``.
 
@@ -208,6 +232,7 @@ def _run_one_dataset(args: argparse.Namespace, dataset_path: Path, *, name_suffi
 
     print(f"dataset : {dataset.path} ({dataset.n_items} rows, sha256 {dataset.sha256[:12]})")
     print(f"rubric  : {dataset.rubric_path or 'none'}")
+    _warn_unscorable(dataset, judge=args.judge)
 
     if args.rescore:
         return _rescore_run(args, dataset, name_suffix, items)

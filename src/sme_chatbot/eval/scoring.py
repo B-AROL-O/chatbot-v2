@@ -860,6 +860,21 @@ def _behavioural_failures(item: EvalItem, scores: ItemScores) -> list[str]:
 
 
 def roll_up(item: EvalItem, scores: ItemScores) -> tuple[str, list[str]]:
+    """``_roll_up_rubric`` plus the ``judge_required`` rule.
+
+    An item the rubric cannot judge (an ordered cycle, a prose explanation) is
+    ``?`` until a judge rules on it, whatever the rubric would have said. Two
+    verdicts stay decisive because they need no judgement: an empty answer and
+    a rubric ``forbidden`` hit. The rubric's own verdict goes in the reasons so
+    a reviewer can still see it.
+    """
+    verdict, reasons = _roll_up_rubric(item, scores)
+    if not item.judge_required or scores.answer_empty or scores.forbidden_hits:
+        return verdict, reasons
+    return "?", [f"judge required: rubric alone would say {verdict}; run with --judge", *reasons]
+
+
+def _roll_up_rubric(item: EvalItem, scores: ItemScores) -> tuple[str, list[str]]:
     """Map the scorers onto the golden set's own vocabulary (WP5).
 
     ``S`` correct · ``P`` partial · ``N`` wrong · ``?`` undetermined. ``ERROR``

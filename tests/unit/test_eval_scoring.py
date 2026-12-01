@@ -532,3 +532,32 @@ def test_an_empty_answer_is_n_and_says_so_in_its_own_words():
 def test_anchor_matches_accepts_a_prebuilt_number_list():
     anchor = Anchor(kind="value", text="47 Nm", value="47", unit="nm")
     assert anchor_matches(anchor, "irrelevant", find_numbers("la coppia è 47 Nm")) == "47 nm"
+
+
+# ---------------------------------------------------------------------------
+# judge_required
+# ---------------------------------------------------------------------------
+
+
+def test_judge_required_item_stays_undetermined_even_when_the_rubric_would_score_it():
+    """The rubric checks coverage, not order: a cycle must go to the judge."""
+    item = make_item(risposta_attesa="Le tappe del ciclo.", required=("orientatore", "disco"), judge_required=True)
+    scores = score_item(item, "L'orientatore e il disco lavorano in sequenza.", [])
+    assert scores.verdict == "?"
+    assert "judge required" in scores.verdict_reasons[0]
+    assert "rubric alone would say S" in scores.verdict_reasons[0]
+
+
+def test_judge_required_does_not_mask_an_empty_answer_or_a_forbidden_hit():
+    item = make_item(required=("disco",), forbidden=("pinza",), judge_required=True)
+    assert score_item(item, "", []).verdict == "N"
+    assert score_item(item, "Il disco e la pinza.", []).verdict == "N"
+
+
+def test_is_scorable_names_exactly_the_items_that_roll_up_to_unknown_without_a_judge():
+    bare = make_item(risposta_attesa="Sintesi senza numeri.")
+    assert not bare.is_scorable
+    assert score_item(bare, "Una risposta.", []).verdict == "?"
+    assert make_item(risposta_attesa="1400 kg.").is_scorable
+    assert make_item(required=("cono",)).is_scorable
+    assert make_item(judge_required=True).is_scorable
