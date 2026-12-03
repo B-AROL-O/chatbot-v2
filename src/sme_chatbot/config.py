@@ -164,6 +164,11 @@ DOCUMENTS_DOMAIN_TITLE = os.environ.get("DOCUMENTS_DOMAIN_TITLE", "").strip()
 # request. Empty = the built-in prompt. A missing file stops the backend at startup.
 DOCUMENTS_SYSTEM_PROMPT_FILE = os.environ.get("DOCUMENTS_SYSTEM_PROMPT_FILE", "").strip()
 
+# Comma-separated domain keys the backend serves, e.g. "documents". Empty = every registered
+# domain (the sample ones included), as before. Any other domain is absent: /health does not
+# list it and POST /chat/message answers 422. A key that names no domain stops startup.
+ENABLED_DOMAINS = os.environ.get("ENABLED_DOMAINS", "").strip()
+
 # --- Retrieval (documents domain) -------------------------------------------
 
 # "hybrid" (dense + BM25 fused, the default) or "dense" (the pre-0.8 behaviour).

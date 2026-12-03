@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+
+import pytest
 
 from sme_chatbot.core import domains
 from sme_chatbot.core.events import RequestIdentity
@@ -101,3 +106,56 @@ def test_documents_domain_for_follows_the_configured_key(monkeypatch):
     domain = domains.documents_domain_for(RequestIdentity(), "Quanto pesa?")
     assert domain.key == "tsr"
     assert domain.title == "TSR"
+
+
+# ---------------------------------------------------------------------------
+# ENABLED_DOMAINS: serve only the listed domains
+# ---------------------------------------------------------------------------
+
+_REGISTERED = ["sample_cdo", "sample_manuals", "documents"]
+
+
+def test_an_empty_setting_keeps_every_domain():
+    assert domains.enabled_keys(_REGISTERED, "") == _REGISTERED
+    assert domains.enabled_keys(_REGISTERED, "  ") == _REGISTERED
+
+
+def test_the_setting_keeps_only_the_listed_domains():
+    assert domains.enabled_keys(_REGISTERED, "documents") == ["documents"]
+    assert domains.enabled_keys(_REGISTERED, " documents , sample_cdo ") == ["sample_cdo", "documents"]
+
+
+@pytest.mark.parametrize("setting", ["document", "documents,sample_orders", ","])
+def test_a_key_that_names_no_domain_stops_startup(setting):
+    with pytest.raises(ValueError, match="ENABLED_DOMAINS"):
+        domains.enabled_keys(_REGISTERED, setting)
+
+
+def _served_domains(**env) -> subprocess.CompletedProcess:
+    """What a fresh backend process registers with ``env`` (domains are filtered at import)."""
+    script = "from sme_chatbot.core.domains import DOMAINS; print(sorted(DOMAINS))"
+    return subprocess.run(
+        [sys.executable, "-c", script],
+        env={**os.environ, "ENABLED_DOMAINS": "", "DOCUMENTS_DOMAIN_KEY": "", **env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_a_backend_with_enabled_domains_serves_only_those():
+    out = _served_domains(ENABLED_DOMAINS="documents")
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "['documents']"
+
+
+def test_a_backend_without_the_setting_serves_every_domain():
+    out = _served_domains()
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "['documents', 'sample_cdo', 'sample_manuals']"
+
+
+def test_a_backend_with_a_mistyped_domain_does_not_start():
+    out = _served_domains(ENABLED_DOMAINS="docments")
+    assert out.returncode != 0
+    assert "ENABLED_DOMAINS" in out.stderr

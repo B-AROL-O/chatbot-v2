@@ -49,3 +49,28 @@ def test_a_failure_is_logged_not_raised(monkeypatch, caplog):
     warmup.warm_up("on")
 
     assert "warm-up failed" in caplog.text
+
+
+def test_the_stores_of_disabled_domains_are_not_warmed(calls, monkeypatch):
+    """ENABLED_DOMAINS=documents: the sample stores stay unloaded even when present."""
+    from sme_chatbot.core import domains
+
+    manuals_rag.CHROMA_DIR.mkdir()
+    cdo_rag.CHROMA_DIR.mkdir()
+    monkeypatch.delitem(domains.DOMAINS, "sample_manuals")
+    monkeypatch.delitem(domains.DOMAINS, "sample_cdo")
+
+    warmup.warm_up("on")
+
+    assert calls == [("documents", False)]
+
+
+def test_a_disabled_documents_domain_is_not_warmed(calls, monkeypatch):
+    from sme_chatbot.core import domains
+
+    manuals_rag.CHROMA_DIR.mkdir()
+    monkeypatch.delitem(domains.DOMAINS, "documents")
+
+    warmup.warm_up("on")
+
+    assert calls == [manuals_rag.__name__]

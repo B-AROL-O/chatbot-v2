@@ -115,7 +115,7 @@ Request body:
 
 | Field | Required | Notes |
 | ----- | -------- | ----- |
-| `domain` | yes | One of the `GET /health` domain keys (`sample_cdo`, `sample_manuals`, `documents`). Unknown key → `422`. |
+| `domain` | yes | One of the `GET /health` domain keys (`sample_cdo`, `sample_manuals`, `documents` by default; `ENABLED_DOMAINS` can leave some out). Unknown or disabled key → `422`. |
 | `message` | yes | The user's latest turn. |
 | `history` | no (default `[]`) | Prior turns, `role` restricted to `user`/`assistant`. |
 | `stream` | no (default `true`) | See below. |

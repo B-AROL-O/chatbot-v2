@@ -267,6 +267,26 @@ DOMAINS[config.DOCUMENTS_DOMAIN_KEY] = build_documents_domain(
     config.DOCUMENTS_SYSTEM_PROMPT_FILE,
 )
 
+
+def enabled_keys(registered: list[str], setting: str) -> list[str]:
+    """The domain keys ``ENABLED_DOMAINS`` keeps, in registration order.
+
+    Empty keeps them all. A key that names no registered domain is a startup error:
+    a typo must not silently leave a deployment without the domain it meant to serve.
+    """
+    if not setting.strip():
+        return list(registered)
+    wanted = [key.strip() for key in setting.split(",") if key.strip()]
+    unknown = [key for key in wanted if key not in registered]
+    if not wanted or unknown:
+        raise ValueError(f"ENABLED_DOMAINS={setting!r}: unknown domain(s) {unknown}; registered: {registered}")
+    return [key for key in registered if key in wanted]
+
+
+# Mutated in place: other modules hold a reference to this dict.
+for _key in set(DOMAINS) - set(enabled_keys(list(DOMAINS), config.ENABLED_DOMAINS)):
+    del DOMAINS[_key]
+
 # `make_documents_dispatch` (imported above from tools.docsvc_rag) is
 # re-exported from this module for the API layer (WP3): build an
 # identity-bound dispatcher for the "documents" domain's DomainConfig on a

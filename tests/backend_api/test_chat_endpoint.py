@@ -758,3 +758,14 @@ def test_llm_api_reaches_stream_chat_and_config_only_when_not_the_default(app_cl
     app_client.post("/chat/message", json={"domain": "sample_manuals", "message": "hi", "stream": False})
     assert seen["sampling"] == {"llm_api": "responses"}
     assert app_client.get("/config").json()["llm_api"] == "responses"
+
+
+def test_a_disabled_domain_is_not_listed_and_answers_422(app_client, set_stream_chat, monkeypatch):
+    """ENABLED_DOMAINS removes a domain from the registry: /health stops listing it and a
+    request for it gets the unknown-domain 422, before any LLM call."""
+    monkeypatch.delitem(main_mod.DOMAINS, "sample_cdo")
+    set_stream_chat(_fake_full_turn)
+
+    assert "sample_cdo" not in app_client.get("/health").json()["domains"]
+    resp = app_client.post("/chat/message", json={"domain": "sample_cdo", "message": "ordini?", "stream": False})
+    assert resp.status_code == 422

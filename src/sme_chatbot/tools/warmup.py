@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import time
 
+from sme_chatbot import config
 from sme_chatbot.tools import cdo_rag, docsvc_rag, manuals_rag
 
 logger = logging.getLogger(__name__)
@@ -30,10 +31,14 @@ def warm_up(mode: str) -> None:
     started = time.perf_counter()
     logger.info("warm-up (%s) started", mode)
     try:
-        # The documents domain first: it is the one deployed, and the slowest.
-        docsvc_rag.warm_up(read_files=mode == "full")
-        for module in (manuals_rag, cdo_rag):
-            if module.CHROMA_DIR.exists():
+        from sme_chatbot.core.domains import DOMAINS  # deferred: domains imports the tools
+
+        # Only the stores of served domains (ENABLED_DOMAINS). The documents domain
+        # first: it is the one deployed, and the slowest.
+        if config.DOCUMENTS_DOMAIN_KEY in DOMAINS:
+            docsvc_rag.warm_up(read_files=mode == "full")
+        for module, domain in ((manuals_rag, "sample_manuals"), (cdo_rag, "sample_cdo")):
+            if domain in DOMAINS and module.CHROMA_DIR.exists():
                 error = module._ensure_loaded()
                 if error:
                     logger.warning("warm-up: %s not loaded: %s", module.__name__, error)
