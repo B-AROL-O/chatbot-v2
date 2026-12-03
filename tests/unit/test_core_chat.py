@@ -70,9 +70,18 @@ class FakeStreamClient:
         self.calls = []
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
-    def _create(self, model, messages, tools=None, stream=True, **extra):
+    def _create(self, model, messages, tools=None, stream=True, stream_options=None, **extra):
+        # stream_options is recorded apart from `extra`, so the sampling tests
+        # below keep asserting exactly the settings they configure.
         self.calls.append(
-            {"model": model, "messages": messages, "tools": tools, "stream": stream, "extra": extra}
+            {
+                "model": model,
+                "messages": messages,
+                "tools": tools,
+                "stream": stream,
+                "stream_options": stream_options,
+                "extra": extra,
+            }
         )
         return iter(self._chunk_lists.pop(0))
 
@@ -170,6 +179,83 @@ def test_text_only_stream_skips_empty_choices_sentinel_chunks():
 
     assert [type(e) for e in events] == [TokenEvent, DoneEvent]
     assert events[-1].content == "Hi"
+
+
+# ---------------------------------------------------------------------------
+# Token usage (#14): every chat-completions call asks for the final usage chunk
+# ---------------------------------------------------------------------------
+
+
+def make_usage_chunk(prompt_tokens=69, completion_tokens=20):
+    """The last chunk of a stream sent with include_usage: empty `choices`, plus `usage`."""
+    usage = SimpleNamespace(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=prompt_tokens + completion_tokens,
+    )
+    return SimpleNamespace(choices=[], usage=usage)
+
+
+def test_every_call_requests_usage_including_the_tool_round():
+    client = FakeStreamClient(_tool_round_then_answer())
+
+    run(client)
+
+    assert [c["stream_options"] for c in client.calls] == [{"include_usage": True}] * 2
+
+
+def test_the_forced_final_call_after_the_round_cap_requests_usage_too():
+    def endless_tool_round():
+        return [
+            make_chunk(tool_calls=[make_tool_call_delta(0, id_="c", name="search_manuals", arguments="{}")]),
+            make_chunk(finish_reason="tool_calls"),
+        ]
+
+    client = FakeStreamClient(
+        [endless_tool_round() for _ in range(2)] + [[make_chunk(content="ok"), make_chunk(finish_reason="stop")]]
+    )
+
+    run(client, max_tool_rounds=1)
+
+    assert client.calls[-1]["tools"] is None  # the forced, tools-less call
+    assert all(c["stream_options"] == {"include_usage": True} for c in client.calls)
+
+
+def test_a_trailing_usage_chunk_leaves_the_turn_unchanged():
+    """The usage chunk ends the stream after finish_reason: same tokens, same DoneEvent."""
+    plain = FakeStreamClient([[make_chunk(content="Hello"), make_chunk(finish_reason="stop")]])
+    with_usage = FakeStreamClient(
+        [[make_chunk(content="Hello"), make_chunk(finish_reason="stop"), make_usage_chunk()]]
+    )
+
+    plain_events, usage_events = run(plain), run(with_usage)
+
+    assert [type(e) for e in usage_events] == [TokenEvent, DoneEvent]
+    assert [e.text for e in usage_events if isinstance(e, TokenEvent)] == ["Hello"]
+    assert usage_events[-1].content == plain_events[-1].content == "Hello"
+    assert usage_events[-1].citations == plain_events[-1].citations
+    assert usage_events[-1].usage["rounds"] == plain_events[-1].usage["rounds"] == 1
+
+
+def test_a_trailing_usage_chunk_after_a_tool_round_still_dispatches_the_tool():
+    tool_round = [
+        make_chunk(tool_calls=[make_tool_call_delta(0, id_="call_1", name="search_manuals", arguments='{"query": "q"}')]),
+        make_chunk(finish_reason="tool_calls"),
+        make_usage_chunk(),
+    ]
+    answer = [make_chunk(content="Done."), make_chunk(finish_reason="stop"), make_usage_chunk()]
+    client = FakeStreamClient([tool_round, answer])
+    dispatched = []
+
+    def dispatch(name, args):
+        dispatched.append((name, args))
+        return json.dumps({"results": []})
+
+    events = run(client, dispatch=dispatch)
+
+    assert dispatched == [("search_manuals", {"query": "q"})]
+    assert isinstance(events[-1], DoneEvent)
+    assert events[-1].content == "Done."
 
 
 # ---------------------------------------------------------------------------
