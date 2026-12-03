@@ -19,6 +19,12 @@ dependencies = [
     "msal>=1.37.0",
     "openai>=2.41.1",
     "openpyxl>=3.1",
+    # Optional OTLP export of metrics and logs (src/sme_chatbot/telemetry, issue #22).
+    # Already in the lock through langfuse and chromadb; declared here because the
+    # backend imports them itself.
+    "opentelemetry-exporter-otlp-proto-grpc>=1.45",
+    "opentelemetry-exporter-otlp-proto-http>=1.45",
+    "opentelemetry-sdk>=1.45",
     # PyMuPDF 2.x ships the `pymupdf4llm` module inside the `pymupdf` wheel;
     # the `pymupdf4llm` 2.x distribution on PyPI is an empty shim with no
     # dependencies, so depending on it alone installs neither module.

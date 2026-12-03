@@ -70,10 +70,23 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
             target=warm_up, args=(config.RETRIEVAL_WARMUP,), name="retrieval-warmup", daemon=True
         ).start()
     yield
+    if _telemetry_enabled():
+        from sme_chatbot.telemetry.setup import shutdown_telemetry
+
+        shutdown_telemetry()
+
+
+def _telemetry_enabled() -> bool:
+    return config.OTEL_METRICS_ENABLED or config.OTEL_LOGS_ENABLED
 
 
 def create_app() -> FastAPI:
     logging.basicConfig(level=getattr(logging, config.LOG_LEVEL.upper(), logging.INFO))
+    if _telemetry_enabled():
+        # Imported only here: with both flags off no OpenTelemetry SDK module is loaded.
+        from sme_chatbot.telemetry.setup import setup_telemetry
+
+        setup_telemetry()
 
     app = FastAPI(title="SME Chatbot API", version=config.APP_VERSION, lifespan=_lifespan)
 
@@ -113,6 +126,9 @@ def create_app() -> FastAPI:
             "tool_concurrency": config.CHAT_TOOL_CONCURRENCY,
             "auth_mode": config.AUTH_MODE,
             "domains": sorted(DOMAINS.keys()),
+            # Flags only: the OTLP endpoint and headers can carry credentials.
+            "otel_metrics": config.OTEL_METRICS_ENABLED,
+            "otel_logs": config.OTEL_LOGS_ENABLED,
         }
 
     @app.post("/chat/message", response_model=None)

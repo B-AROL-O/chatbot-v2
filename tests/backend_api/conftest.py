@@ -46,6 +46,8 @@ def _clean_config(monkeypatch):
     monkeypatch.setattr(config, "LANGFUSE_BASE_URL", "", raising=False)
     monkeypatch.setattr(config, "LANGFUSE_PUBLIC_KEY", "", raising=False)
     monkeypatch.setattr(config, "LANGFUSE_SECRET_KEY", "", raising=False)
+    monkeypatch.setattr(config, "OTEL_METRICS_ENABLED", False, raising=False)
+    monkeypatch.setattr(config, "OTEL_LOGS_ENABLED", False, raising=False)
     monkeypatch.setattr(config, "APP_VERSION", "test-version", raising=False)
     # The OpenAI client is a lazily-built module-level singleton in main.py;
     # reset it so every test rebuilds it against the patched config above

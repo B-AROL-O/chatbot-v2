@@ -181,6 +181,32 @@ EVAL_RESULTS_DIR = os.environ.get("EVAL_RESULTS_DIR", "").strip() or "data/eval/
 
 LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO")
 
+# --- OpenTelemetry export (API only; issue #22) -----------------------------
+
+# Both off by default. Off, no OpenTelemetry SDK module is imported by our code.
+OTEL_METRICS_ENABLED = _get_bool("OTEL_METRICS_ENABLED", "false")
+OTEL_LOGS_ENABLED = _get_bool("OTEL_LOGS_ENABLED", "false")
+# Read here only to pick the exporter class: grpc or http/protobuf (the spec's
+# default), overall or per signal. http/json is a valid OTel value but the Python
+# SDK has no exporter for it, so it fails at startup instead of silently.
+# Everything else (endpoint, headers, TLS, timeout, export interval, service name,
+# resource attributes) is read by the SDK itself from the standard OTEL_* variables,
+# which load_dotenv() above has already put in os.environ.
+OTLP_PROTOCOLS = ("http/protobuf", "grpc")
+OTEL_EXPORTER_OTLP_PROTOCOL = _get_choice("OTEL_EXPORTER_OTLP_PROTOCOL", OTLP_PROTOCOLS)
+OTEL_EXPORTER_OTLP_METRICS_PROTOCOL = (
+    _get_choice("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", OTLP_PROTOCOLS)
+    if os.environ.get("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", "").strip()
+    else OTEL_EXPORTER_OTLP_PROTOCOL
+)
+OTEL_EXPORTER_OTLP_LOGS_PROTOCOL = (
+    _get_choice("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", OTLP_PROTOCOLS)
+    if os.environ.get("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "").strip()
+    else OTEL_EXPORTER_OTLP_PROTOCOL
+)
+# service.name when neither OTEL_SERVICE_NAME nor OTEL_RESOURCE_ATTRIBUTES sets one.
+OTEL_DEFAULT_SERVICE_NAME = "sme-chatbot-api"
+
 # --- Deployment --------------------------------------------------------------
 
 # Baked in at image build time by the release workflow (--build-arg, from the
