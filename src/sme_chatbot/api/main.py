@@ -35,6 +35,7 @@ logger = logging.getLogger(__name__)
 
 _client: OpenAI | None = None
 _recorder: NullRecorder | None = None
+_recorder_lock = threading.Lock()
 
 # Process start time, for /health's uptime_seconds. Module-level so it
 # reflects when the worker process came up, not when create_app() last ran
@@ -68,15 +69,22 @@ def _get_recorder() -> NullRecorder:
     """Lazily build (and cache) the metrics recorder: a no-op unless ``OTEL_METRICS_ENABLED``.
 
     Built on first use, after ``create_app`` has installed the meter provider, so its
-    instruments land on that provider.
+    instruments land on that provider. Once per process, under a lock: chats run on
+    the threadpool. If it cannot be built, chats go on without metrics.
     """
     global _recorder
     if not config.OTEL_METRICS_ENABLED:
         return NULL_RECORDER
     if _recorder is None:
-        from sme_chatbot.telemetry.recorder import OtelRecorder
+        with _recorder_lock:
+            if _recorder is None:
+                try:
+                    from sme_chatbot.telemetry.recorder import OtelRecorder
 
-        _recorder = OtelRecorder(model=config.LLM_MODEL, base_url=config.LLM_BASE_URL)
+                    _recorder = OtelRecorder(model=config.LLM_MODEL, base_url=config.LLM_BASE_URL)
+                except Exception:  # broad on purpose: metrics never fail a chat
+                    logger.exception("metrics: could not build the recorder; chats go on without metrics")
+                    _recorder = NULL_RECORDER
     return _recorder
 
 
@@ -315,8 +323,10 @@ def _stream_events(
             yield event_to_sse(event)
     except GeneratorExit:
         # The client went away. Closing the turn below reports an LLM call in flight as
-        # cancelled instead of leaving it open.
-        outcome, error_type = metric_names.OUTCOME_DISCONNECTED, ERROR_CANCELLED
+        # cancelled instead of leaving it open. A client that leaves on the terminal
+        # event (Gradio does) is not a disconnect: that turn already ended.
+        if final is None and error is None:
+            outcome, error_type = metric_names.OUTCOME_DISCONNECTED, ERROR_CANCELLED
         raise
     except Exception as exc:  # broad on purpose: must not crash the SSE stream
         logger.exception("chat/message: uncaught error while streaming")
@@ -332,7 +342,7 @@ def _stream_events(
             setup_ms=setup_ms,
             outcome=outcome or _outcome(final, error),
             turn_started=turn_started,
-            error_type=error_type,
+            error_type=error_type or (error and error.error_type),
         )
 
 
@@ -367,7 +377,14 @@ def _collect_response(
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     _finish_request(
-        domain_key, identity, message, usage, setup_ms=setup_ms, outcome=_outcome(final, error), turn_started=turn_started
+        domain_key,
+        identity,
+        message,
+        usage,
+        setup_ms=setup_ms,
+        outcome=_outcome(final, error),
+        turn_started=turn_started,
+        error_type=error and error.error_type,
     )
 
     if error is not None:

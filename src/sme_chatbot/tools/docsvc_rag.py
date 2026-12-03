@@ -512,7 +512,9 @@ def _is_known_serial(serial: str) -> bool:
     try:
         return bool(_collection.get(where={"serial": serial.lower()}, limit=1)["ids"])
     except Exception:  # broad on purpose: scoping is best-effort, never fatal
-        logger.exception("serial lookup failed for %r", serial)
+        # The matricola comes from the conversation: DEBUG only, like every tool argument.
+        logger.exception("serial lookup failed")
+        logger.debug("serial lookup failed for %r", serial)
         return False
 
 

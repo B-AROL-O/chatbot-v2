@@ -76,6 +76,8 @@ class ErrorEvent:
     """Terminal event on failure — sent instead of ``DoneEvent``."""
 
     message: str
+    #: Low-cardinality cause for the request metrics (``error.type``); never sent to the client.
+    error_type: str | None = None
 
 
 # Union of everything ``stream_chat`` can yield.

@@ -554,6 +554,15 @@ per-signal overrides, `OTEL_SERVICE_NAME` (default `sme-chatbot-api`),
 `OTEL_RESOURCE_ATTRIBUTES` and `OTEL_METRIC_EXPORT_INTERVAL`. `.env.example`
 documents each of them.
 
+> **With Langfuse on, set TLS per signal.** Langfuse's trace exporter
+> (`LANGFUSE_ENABLED=true`) reads the same SDK: it sets its own endpoint,
+> headers and timeout, but takes the generic `OTEL_EXPORTER_OTLP_CERTIFICATE`,
+> `_CLIENT_CERTIFICATE`, `_CLIENT_KEY` and `_COMPRESSION` from the environment.
+> A collector CA set there would make it fail TLS to the Langfuse host. Use the
+> `OTEL_EXPORTER_OTLP_METRICS_*` / `_LOGS_*` forms instead.
+> `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` also label its traces, which
+> is usually what you want.
+
 What is exported:
 
 - **Metrics.** Per LLM call: `gen_ai.client.inference.duration`,

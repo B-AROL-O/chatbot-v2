@@ -854,22 +854,23 @@ def stream_chat(
         # complete answer, so end on an error rather than a DoneEvent.
         timer.fail_open_call(ERROR_CONTENT_FILTER)
         logger.warning("stream_chat: answer %s", describe_block(exc.categories))
-        yield ErrorEvent(message=_output_filter_message(exc.categories))
+        yield ErrorEvent(message=_output_filter_message(exc.categories), error_type=ERROR_CONTENT_FILTER)
         return
     except Exception as exc:  # broad on purpose: surface as a terminal ErrorEvent
         categories = filtered_categories(exc)
-        timer.fail_open_call(ERROR_CONTENT_FILTER if categories is not None else error_type_of(exc))
+        error_type = ERROR_CONTENT_FILTER if categories is not None else error_type_of(exc)
+        timer.fail_open_call(error_type)
         if categories is not None:
             # Not a bug and not retryable: the provider refused the prompt.
             # The prompt includes retrieved manual text, so the user's own words
             # may not be what was flagged.
             logger.warning("stream_chat: %s", describe_block(categories))
-            yield ErrorEvent(message=_content_filter_message(categories))
+            yield ErrorEvent(message=_content_filter_message(categories), error_type=error_type)
             return
         if _is_tools_with_reasoning_rejection(exc):
             logger.warning("stream_chat: provider rejected function tools with reasoning_effort: %s", exc)
-            yield ErrorEvent(message=_TOOLS_WITH_REASONING_MESSAGE.format(llm_api=llm_api))
+            yield ErrorEvent(message=_TOOLS_WITH_REASONING_MESSAGE.format(llm_api=llm_api), error_type=error_type)
             return
         logger.exception("stream_chat: unrecoverable error")
-        yield ErrorEvent(message=str(exc))
+        yield ErrorEvent(message=str(exc), error_type=error_type)
         return

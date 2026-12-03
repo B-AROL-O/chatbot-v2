@@ -152,7 +152,8 @@ def test_a_failed_llm_call_is_reported_with_its_error_type(app_client, monkeypat
     [requests] = _points(exported["sme_chatbot.chat.requests"])
     assert requests.attributes["sme_chatbot.outcome"] == "error"
     [agent] = _points(exported["gen_ai.invoke_agent.duration"])
-    assert agent.attributes["error.type"] == "_OTHER"
+    # The turn's cause, as stream_chat saw it, not a generic _OTHER.
+    assert agent.attributes["error.type"] == "LLMUnreachable"
     # A turn that failed has no timings: only setup is recorded among the stages.
     assert "sme_chatbot.chat.setup.duration" in exported
     assert "sme_chatbot.chat.total.duration" not in exported
@@ -178,11 +179,11 @@ def test_a_recorder_failure_never_fails_the_chat(app_client, monkeypatch, reader
     assert resp.json()["content"] == "The answer."
 
 
-def test_a_client_disconnect_mid_answer_is_reported_as_cancelled(monkeypatch, reader):
+def _sse_turn(llm):
+    """``_stream_events`` over the real ``stream_chat``, as the endpoint streams it."""
     from sme_chatbot.core.chat import stream_chat
     from sme_chatbot.core.events import RequestIdentity
 
-    llm = FakeLLM([[llm_chunk(content="The "), llm_chunk(content="answer."), llm_chunk(finish_reason="stop")]])
     events = stream_chat(
         llm,
         model="test-model",
@@ -192,7 +193,12 @@ def test_a_client_disconnect_mid_answer_is_reported_as_cancelled(monkeypatch, re
         identity=RequestIdentity(user_id=USER_ID),
         recorder=main_mod._recorder,
     )
-    sse = main_mod._stream_events(events, "sample_manuals", RequestIdentity(user_id=USER_ID), SECRET_MESSAGE, 3)
+    return main_mod._stream_events(events, "sample_manuals", RequestIdentity(user_id=USER_ID), SECRET_MESSAGE, 3)
+
+
+def test_a_client_disconnect_mid_answer_is_reported_as_cancelled(monkeypatch, reader):
+    llm = FakeLLM([[llm_chunk(content="The "), llm_chunk(content="answer."), llm_chunk(finish_reason="stop")]])
+    sse = _sse_turn(llm)
 
     next(sse)  # the first token reached the client...
     sse.close()  # ...which then went away
@@ -204,3 +210,36 @@ def test_a_client_disconnect_mid_answer_is_reported_as_cancelled(monkeypatch, re
     assert requests.attributes["sme_chatbot.outcome"] == "disconnected"
     [agent] = _points(exported["gen_ai.invoke_agent.duration"])
     assert agent.attributes["error.type"] == "cancelled"
+
+
+def test_a_client_that_leaves_on_the_done_event_is_not_a_disconnect(monkeypatch, reader):
+    # Gradio closes the stream as soon as it reads `done`, which can land before the
+    # generator runs to its end.
+    sse = _sse_turn(FakeLLM([[llm_chunk(content="The answer."), llm_chunk(finish_reason="stop")]]))
+
+    for frame in sse:
+        if frame.event == "done":
+            break
+    sse.close()
+
+    exported = _metrics(reader)
+    [requests] = _points(exported["sme_chatbot.chat.requests"])
+    assert requests.attributes["sme_chatbot.outcome"] == "ok"
+    [agent] = _points(exported["gen_ai.invoke_agent.duration"])
+    assert "error.type" not in agent.attributes
+
+
+def test_a_recorder_that_cannot_be_built_never_fails_the_chat(app_client, monkeypatch, caplog, stub_manuals_dispatch):
+    from sme_chatbot.telemetry import recorder as recorder_mod
+
+    def broken(**_kwargs):
+        raise TypeError("instrument API mismatch")
+
+    monkeypatch.setattr(config, "OTEL_METRICS_ENABLED", True)
+    monkeypatch.setattr(recorder_mod, "OtelRecorder", broken)
+
+    for _ in range(2):
+        resp = _post(app_client, monkeypatch, _tool_then_answer())
+        assert resp.status_code == 200
+    # Logged once, then the chats go on without metrics.
+    assert caplog.text.count("could not build the recorder") == 1

@@ -108,10 +108,29 @@ def test_per_signal_protocol_overrides_the_general_one():
     assert out == ["grpc", "http/protobuf"]
 
 
-def test_unsupported_protocol_fails_at_startup():
-    proc = _python("import sme_chatbot.config", OTEL_EXPORTER_OTLP_PROTOCOL="http/json")
+@pytest.mark.parametrize(
+    ("enabled", "variable"),
+    [
+        ("OTEL_METRICS_ENABLED", "OTEL_EXPORTER_OTLP_PROTOCOL"),
+        ("OTEL_LOGS_ENABLED", "OTEL_EXPORTER_OTLP_PROTOCOL"),
+        ("OTEL_LOGS_ENABLED", "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL"),
+    ],
+)
+def test_unsupported_protocol_fails_at_startup_for_an_enabled_signal(enabled, variable):
+    proc = _python("import sme_chatbot.config", **{enabled: "true", variable: "http/json"})
     assert proc.returncode != 0
     assert "OTEL_EXPORTER_OTLP_PROTOCOL" in proc.stderr
+
+
+def test_unsupported_protocol_is_ignored_for_signals_that_are_off():
+    # Another OTel-instrumented tool on the host may set it; it must not stop this one.
+    out = _run(
+        _PROTOCOLS,
+        OTEL_EXPORTER_OTLP_PROTOCOL="http/json",
+        OTEL_METRICS_ENABLED="true",
+        OTEL_EXPORTER_OTLP_METRICS_PROTOCOL="grpc",
+    )
+    assert out == ["grpc", "http/json"]
 
 
 # --- Exporter choice ------------------------------------------------------------------

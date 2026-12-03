@@ -96,7 +96,9 @@ def query_cdo_db(sql: str) -> dict:
         finally:
             con.close()
     except sqlite3.Error as exc:
-        logger.warning("SQL error: %s", exc)
+        # sqlite's message can quote the model's SQL (literals included): DEBUG only.
+        logger.warning("SQL error (%s)", type(exc).__name__)
+        logger.debug("SQL error: %s", exc)
         return {"error": f"SQL error: {exc}"}
 
     truncated = len(rows) > MAX_ROWS
