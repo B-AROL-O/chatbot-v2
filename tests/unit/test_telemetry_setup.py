@@ -55,23 +55,34 @@ def _closed_port_endpoint() -> str:
 # --- Flags off ----------------------------------------------------------------------
 
 
-def test_flags_off_load_no_sdk_module():
+def test_flags_off_a_chat_loads_no_sdk_module():
     out = _run(
         """
 import json, sys
+from types import SimpleNamespace
 from fastapi.testclient import TestClient
-from sme_chatbot.api.main import create_app
-with TestClient(create_app()) as client:
+import sme_chatbot.api.main as main
+
+def chunk(content=None, finish_reason=None):
+    delta = SimpleNamespace(content=content, tool_calls=None)
+    return SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason=finish_reason)])
+
+# A fake LLM through the real stream_chat: no network, no Chroma (no tool call).
+main._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+    create=lambda **kw: iter([chunk("Hi."), chunk(finish_reason="stop")]))))
+with TestClient(main.create_app()) as client:
     health = client.get("/health").status_code
     cfg = client.get("/config").json()
+    chat = client.post("/chat/message", json={"domain": "sample_manuals", "message": "hi", "stream": False})
 print(json.dumps({
     "health": health,
+    "chat": [chat.status_code, chat.json()["content"]],
     "otel": [cfg["otel_metrics"], cfg["otel_logs"]],
     "sdk": sorted(m for m in sys.modules if m.startswith("opentelemetry.sdk")),
 }))
 """
     )
-    assert out == {"health": 200, "otel": [False, False], "sdk": []}
+    assert out == {"health": 200, "chat": [200, "Hi."], "otel": [False, False], "sdk": []}
 
 
 # --- Config: protocol --------------------------------------------------------------

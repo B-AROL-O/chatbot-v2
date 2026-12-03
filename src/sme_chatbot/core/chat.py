@@ -34,6 +34,15 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
 
 from sme_chatbot.config import DEFAULT_TOOL_CONCURRENCY
+from sme_chatbot.telemetry.names import ERROR_TYPE_OTHER
+from sme_chatbot.telemetry.recorder import (
+    ERROR_CANCELLED,
+    ERROR_CONTENT_FILTER,
+    NULL_RECORDER,
+    UNKNOWN_TOOL,
+    NullRecorder,
+    error_type_of,
+)
 
 from .content_filter import OutputFiltered, categories_in, describe_block, filtered_categories
 from .domains import DomainConfig
@@ -72,12 +81,29 @@ class _TurnTimer:
     phase shows up there instead of being hidden.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, recorder: NullRecorder = NULL_RECORDER, known_tools: frozenset[str] = frozenset()) -> None:
         self._start = _now()
         self.ttft_ms: int | None = None
         self.llm_calls: list[dict] = []
         self.tools: list[dict] = []
         self.tool_wall_ms = 0
+        # Every finished LLM call and tool call is also reported here (metrics; a no-op when off).
+        self._recorder = recorder
+        # Tool names the domain defines: any other name the model asks for is reported as
+        # UNKNOWN_TOOL, so a made-up name can't become a metric label.
+        self._known_tools = known_tools
+        # Start of the LLM call in flight, so a call that raises is still reported.
+        self._open_call: float | None = None
+
+    def start_llm_call(self) -> float:
+        self._open_call = _now()
+        return self._open_call
+
+    def fail_open_call(self, error_type: str) -> None:
+        """Report the LLM call in flight, if any, as ended by ``error_type``."""
+        if self._open_call is not None:
+            self._recorder.llm_call(duration_s=_now() - self._open_call, first_chunk_s=None, error_type=error_type)
+            self._open_call = None
 
     def mark_visible(self) -> None:
         if self.ttft_ms is None:
@@ -101,9 +127,24 @@ class _TurnTimer:
             if meta.model:
                 call["response_model"] = meta.model
         self.llm_calls.append(call)
+        self._open_call = None
+        self._recorder.llm_call(
+            duration_s=_now() - started,
+            first_chunk_s=None if first_chunk is None else first_chunk - started,
+            input_tokens=meta.input_tokens if meta else None,
+            output_tokens=meta.output_tokens if meta else None,
+            response_model=meta.model if meta else None,
+        )
 
     def record_tool(self, name: str, ms: int, ok: bool) -> None:
         self.tools.append({"name": name, "ms": ms, "ok": ok})
+        # ok=False is a tool that raised or got unparseable arguments; dispatch turns the
+        # tools' own failures into an error result, which counts as ok here.
+        self._recorder.tool_call(
+            name=name if name in self._known_tools else UNKNOWN_TOOL,
+            duration_s=ms / 1000,
+            error_type=None if ok else ERROR_TYPE_OTHER,
+        )
 
     def record_tool_phase(self, wall_ms: int) -> None:
         """Add the wall time of one tool phase (a round's calls, or the pre-search).
@@ -465,7 +506,7 @@ def _stream_final_call(
     on ``max_tokens`` is recorded as ``"length"`` whatever ``label`` says, so the eval report
     counts it.
     """
-    started = _now()
+    started = timer.start_llm_call()
     first_chunk: float | None = None
     stripper = _ThinkStripper()
     visible = ""
@@ -568,6 +609,7 @@ def stream_chat(
     llm_api: str = CHAT_COMPLETIONS,
     tool_concurrency: int = DEFAULT_TOOL_CONCURRENCY,
     include_usage: bool = False,
+    recorder: NullRecorder | None = None,
 ) -> Iterator[ChatEvent]:
     """Run one user turn against ``domain`` and yield ``ChatEvent``s.
 
@@ -595,6 +637,9 @@ def stream_chat(
     was for servers that don't accept the option. The Responses API reports usage anyway.
     Reported usage lands in each ``usage["timings"]["llm_calls"]`` entry and, summed, in
     ``usage["input_tokens"]`` / ``usage["output_tokens"]``.
+
+    ``recorder``: receives every finished (or failed) LLM call and tool call, for metrics
+    (``telemetry/recorder.py``). ``None`` records nothing.
     """
     logger.info(
         "stream_chat: domain=%s user=%s message=%r (history length: %d)",
@@ -625,7 +670,10 @@ def stream_chat(
     )
 
     all_citations: list[Citation] = []
-    timer = _TurnTimer()
+    known_tools = {t["function"]["name"] for t in domain.tool_definitions}
+    if domain.pre_search is not None:
+        known_tools.add(domain.pre_search[0])
+    timer = _TurnTimer(recorder or NULL_RECORDER, frozenset(known_tools))
     finish_tool = partial(_finish_tool, messages=messages, timer=timer, all_citations=all_citations)
     # Accumulated visible text for the *whole turn*, not just the last round.
     # A `TokenEvent` is emitted for every visible delta of every round, so a
@@ -657,7 +705,7 @@ def stream_chat(
             yield finish_tool(call_id, name, result, ok, ms)
 
         for round_num in range(max_tool_rounds + 1):
-            call_started = _now()
+            call_started = timer.start_llm_call()
             first_chunk_at: float | None = None
             stream = open_stream(client, llm_api, model, messages, domain.tool_definitions, gen_params)
 
@@ -796,14 +844,20 @@ def stream_chat(
             else:
                 wall_ms = yield from _dispatch_round_sequentially(calls, domain.dispatch, finish_tool)
             timer.record_tool_phase(wall_ms)
+    except GeneratorExit:
+        # The client went away mid-turn (the caller closed this generator).
+        timer.fail_open_call(ERROR_CANCELLED)
+        raise
     except OutputFiltered as exc:
         # The answer stopped partway: the tokens already sent are not a
         # complete answer, so end on an error rather than a DoneEvent.
+        timer.fail_open_call(ERROR_CONTENT_FILTER)
         logger.warning("stream_chat: answer %s", describe_block(exc.categories))
         yield ErrorEvent(message=_output_filter_message(exc.categories))
         return
     except Exception as exc:  # broad on purpose: surface as a terminal ErrorEvent
         categories = filtered_categories(exc)
+        timer.fail_open_call(ERROR_CONTENT_FILTER if categories is not None else error_type_of(exc))
         if categories is not None:
             # Not a bug and not retryable: the provider refused the prompt.
             # The prompt includes retrieved manual text, so the user's own words

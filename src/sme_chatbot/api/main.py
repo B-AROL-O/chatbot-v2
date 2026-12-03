@@ -27,11 +27,14 @@ from sme_chatbot.api.streaming import error_sse, event_to_sse
 from sme_chatbot.core.chat import stream_chat
 from sme_chatbot.core.domains import DOMAINS, documents_domain_for
 from sme_chatbot.core.events import DoneEvent, ErrorEvent, RequestIdentity
+from sme_chatbot.telemetry import names as metric_names
+from sme_chatbot.telemetry.recorder import ERROR_CANCELLED, NULL_RECORDER, NullRecorder
 from sme_chatbot.tools.warmup import warm_up
 
 logger = logging.getLogger(__name__)
 
 _client: OpenAI | None = None
+_recorder: NullRecorder | None = None
 
 # Process start time, for /health's uptime_seconds. Module-level so it
 # reflects when the worker process came up, not when create_app() last ran
@@ -59,6 +62,22 @@ def _get_client() -> OpenAI:
         else:
             _client = OpenAI(base_url=config.LLM_BASE_URL, api_key=config.LLM_API_TOKEN or "not-set")
     return _client
+
+
+def _get_recorder() -> NullRecorder:
+    """Lazily build (and cache) the metrics recorder: a no-op unless ``OTEL_METRICS_ENABLED``.
+
+    Built on first use, after ``create_app`` has installed the meter provider, so its
+    instruments land on that provider.
+    """
+    global _recorder
+    if not config.OTEL_METRICS_ENABLED:
+        return NULL_RECORDER
+    if _recorder is None:
+        from sme_chatbot.telemetry.recorder import OtelRecorder
+
+        _recorder = OtelRecorder(model=config.LLM_MODEL, base_url=config.LLM_BASE_URL)
+    return _recorder
 
 
 @asynccontextmanager
@@ -172,6 +191,7 @@ def create_app() -> FastAPI:
                 ),
                 # Token metrics need the usage; without them the request stays as it was.
                 ("include_usage", True if config.OTEL_METRICS_ENABLED else None),
+                ("recorder", _get_recorder() if config.OTEL_METRICS_ENABLED else None),
             )
             if value is not None
         }
@@ -200,6 +220,36 @@ def create_app() -> FastAPI:
 def _add_setup_ms(usage: dict, setup_ms: int) -> None:
     """Merge the pre-LLM setup time into ``usage["timings"]``."""
     usage.setdefault("timings", {})["setup_ms"] = setup_ms
+
+
+def _outcome(final: DoneEvent | None, error: ErrorEvent | None) -> str:
+    if final is not None and error is None:
+        return metric_names.OUTCOME_ROUND_LIMIT if final.usage.get("round_limit_hit") else metric_names.OUTCOME_OK
+    return metric_names.OUTCOME_ERROR
+
+
+def _finish_request(
+    domain_key: str,
+    identity: RequestIdentity,
+    message: str,
+    usage: dict,
+    setup_ms: int,
+    outcome: str,
+    turn_started: float,
+    error_type: str | None = None,
+) -> None:
+    """Log the request line and record its metrics: once per request, whatever its outcome."""
+    _log_request(domain_key, identity, message, usage)
+    if error_type is None and outcome == metric_names.OUTCOME_ERROR:
+        error_type = metric_names.ERROR_TYPE_OTHER
+    _get_recorder().chat_request(
+        domain=domain_key,
+        outcome=outcome,
+        turn_s=time.perf_counter() - turn_started,
+        setup_ms=setup_ms,
+        timings=usage.get("timings"),
+        error_type=error_type,
+    )
 
 
 def _log_request(domain_key: str, identity: RequestIdentity, message: str, usage: dict) -> None:
@@ -232,17 +282,43 @@ def _stream_events(
     exception escaping the glue code itself (e.g. a bug in the SSE mapper).
     """
     usage: dict = {}
+    final: DoneEvent | None = None
+    error: ErrorEvent | None = None
+    outcome: str | None = None
+    error_type: str | None = None
+    turn_started = time.perf_counter()
     try:
         for event in events:
             if isinstance(event, DoneEvent):
                 _add_setup_ms(event.usage, setup_ms)
                 usage = event.usage
+                final = event
+            elif isinstance(event, ErrorEvent):
+                error = event
             yield event_to_sse(event)
+    except GeneratorExit:
+        # The client went away: stop the turn too, so an LLM call in flight is reported
+        # as cancelled instead of left open.
+        outcome, error_type = metric_names.OUTCOME_DISCONNECTED, ERROR_CANCELLED
+        close = getattr(events, "close", None)
+        if close is not None:
+            close()
+        raise
     except Exception as exc:  # broad on purpose: must not crash the SSE stream
         logger.exception("chat/message: uncaught error while streaming")
+        outcome, error_type = metric_names.OUTCOME_ERROR, type(exc).__name__
         yield error_sse(str(exc))
     finally:
-        _log_request(domain_key, identity, message, usage)
+        _finish_request(
+            domain_key,
+            identity,
+            message,
+            usage,
+            setup_ms,
+            outcome or _outcome(final, error),
+            turn_started,
+            error_type,
+        )
 
 
 def _collect_response(
@@ -252,6 +328,7 @@ def _collect_response(
     final: DoneEvent | None = None
     error: ErrorEvent | None = None
     usage: dict = {}
+    turn_started = time.perf_counter()
     try:
         for event in events:
             if isinstance(event, DoneEvent):
@@ -262,10 +339,12 @@ def _collect_response(
                 error = event
     except Exception as exc:  # broad on purpose: uncaught generator exception -> 500
         logger.exception("chat/message: uncaught error (non-streaming)")
-        _log_request(domain_key, identity, message, usage)
+        _finish_request(
+            domain_key, identity, message, usage, setup_ms, metric_names.OUTCOME_ERROR, turn_started, type(exc).__name__
+        )
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
-    _log_request(domain_key, identity, message, usage)
+    _finish_request(domain_key, identity, message, usage, setup_ms, _outcome(final, error), turn_started)
 
     if error is not None:
         raise HTTPException(status_code=500, detail=error.message)

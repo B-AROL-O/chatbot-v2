@@ -53,6 +53,8 @@ def _clean_config(monkeypatch):
     # reset it so every test rebuilds it against the patched config above
     # rather than reusing whatever the first test in the session produced.
     monkeypatch.setattr(main_mod, "_client", None, raising=False)
+    # Same for the metrics recorder (a no-op unless a test installs one).
+    monkeypatch.setattr(main_mod, "_recorder", None, raising=False)
     yield
 
 

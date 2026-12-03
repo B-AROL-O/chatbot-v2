@@ -596,15 +596,19 @@ def test_tool_concurrency_reaches_stream_chat_only_when_not_the_default(app_clie
     assert app_client.get("/config").json()["tool_concurrency"] == 1
 
 
-def test_include_usage_reaches_stream_chat_only_with_metrics_on(app_client, set_stream_chat, monkeypatch):
+def test_include_usage_and_recorder_reach_stream_chat_only_with_metrics_on(app_client, set_stream_chat, monkeypatch):
+    from sme_chatbot.telemetry.recorder import OtelRecorder
+
     seen: dict = {}
     set_stream_chat(_capture_sampling(seen))
     app_client.post("/chat/message", json={"domain": "sample_manuals", "message": "hi", "stream": False})
-    assert "include_usage" not in seen["sampling"]
+    assert seen["sampling"] == {}
 
     monkeypatch.setattr(config, "OTEL_METRICS_ENABLED", True)
     app_client.post("/chat/message", json={"domain": "sample_manuals", "message": "hi", "stream": False})
-    assert seen["sampling"] == {"include_usage": True}
+    assert set(seen["sampling"]) == {"include_usage", "recorder"}
+    assert seen["sampling"]["include_usage"] is True
+    assert isinstance(seen["sampling"]["recorder"], OtelRecorder)
 
 
 def test_pre_search_results_sets_n_results_on_the_pre_search_only(app_client, set_stream_chat, monkeypatch):
