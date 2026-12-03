@@ -29,6 +29,18 @@ CHATBOT_API_URL = os.environ.get("CHATBOT_API_URL", "http://localhost:8000").rst
 GRADIO_USER_ID = os.environ.get("GRADIO_USER_ID")
 CHATBOT_SHARE = os.environ.get("CHATBOT_SHARE", "false").strip().lower() in ("1", "true", "yes")
 
+DEFAULT_GRADIO_TITLE = "SME Chatbot"
+
+
+def resolve_title(value: str | None) -> str:
+    """The page title: ``value`` stripped, or the default when it is unset or blank."""
+    return (value or "").strip() or DEFAULT_GRADIO_TITLE
+
+
+# Page heading, and the backend's name in the description line. Lets each
+# deployment show its own product name without changing this file.
+GRADIO_TITLE = resolve_title(os.environ.get("GRADIO_TITLE"))
+
 # Used only if the backend is unreachable at startup, when we can't ask
 # GET /health for the real domain list.
 FALLBACK_DOMAINS = ["sample_cdo", "sample_manuals", "documents"]
@@ -367,8 +379,11 @@ def make_chat_fn(api_url: str = CHATBOT_API_URL):
     return chat_fn
 
 
-def build_app(api_url: str = CHATBOT_API_URL) -> gr.Blocks:
+def build_app(api_url: str = CHATBOT_API_URL, title: str = GRADIO_TITLE) -> gr.Blocks:
     """Construct the ``gr.ChatInterface`` Blocks app.
+
+    ``title`` is the page heading and the backend's name in the description
+    line; it defaults to the ``GRADIO_TITLE`` setting.
 
     Safe to call with the backend down: ``fetch_health`` guards its own
     network call and falls back to a static domain list (and an unknown
@@ -388,8 +403,8 @@ def build_app(api_url: str = CHATBOT_API_URL) -> gr.Blocks:
     demo = gr.ChatInterface(
         fn=make_chat_fn(api_url),
         additional_inputs=[domain_dropdown],
-        title="SME Chatbot",
-        description=f"Client HTTP/SSE del backend SME Chatbot ({api_url}, {version_label}).",
+        title=title,
+        description=f"Client HTTP/SSE del backend {title} ({api_url}, {version_label}).",
     )
     return demo
 

@@ -191,6 +191,7 @@ reference: `.env.example`):
 | `LLM_API` | `chat_completions` (default; `/v1/chat/completions`, needed for Ollama) or `responses` (`/v1/responses`, Azure OpenAI only). Set `responses` if Azure rejects tool calls with "Function tools with reasoning_effort are not supported ... in /v1/chat/completions". `LLM_SEED` is not sent on `responses` |
 | `AUTH_MODE` | `dev` (default, no token) or `jwt` (Entra ID bearer) — backend auth |
 | `CHATBOT_API_URL` | Set automatically for `chatbot-gradio` in `docker-compose.yml` |
+| `GRADIO_TITLE` | Page heading of the Gradio frontend, also used as the backend's name in its description line. Default `SME Chatbot`; blank means the default. Read at startup |
 | `RETRIEVAL_WARMUP` | `off` (default), `on` or `full` — load the retrieval stores at startup instead of on the first request; see below |
 | `HF_TOKEN` | Hugging Face token (only needed if the embedding model is gated) |
 | `LOG_LEVEL` | Python log level — `INFO` (default) or `DEBUG` |
