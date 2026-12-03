@@ -74,3 +74,26 @@ def test_at_debug_the_conversation_is_logged(app_client, exported, caplog):
 
     assert SECRET_MESSAGE in caplog.text
     assert ANSWER in caplog.text
+
+
+def test_tool_call_arguments_are_not_logged_below_debug(app_client, exported, caplog, monkeypatch):
+    from dataclasses import replace
+
+    domain = main_mod.DOMAINS["sample_manuals"]
+    monkeypatch.setitem(main_mod.DOMAINS, "sample_manuals", replace(domain, dispatch=lambda name, args: "{}"))
+    call = SimpleNamespace(
+        index=0, id="c1", function=SimpleNamespace(name="search_manuals", arguments='{"query": "matricola 987654"}')
+    )
+    tool_round = [
+        SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=None, tool_calls=[call]), finish_reason=None)]),
+        _chunk(finish_reason="tool_calls"),
+    ]
+    rounds = [tool_round, [_chunk(ANSWER), _chunk(finish_reason="stop")]]
+    llm = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **_kw: iter(rounds.pop(0)))))
+    monkeypatch.setattr(main_mod, "_client", llm)
+    caplog.set_level(logging.INFO)
+
+    _chat(app_client)
+
+    assert "987654" not in caplog.text
+    assert "987654" not in " ".join(str(r.log_record.body) for r in exported.get_finished_logs())

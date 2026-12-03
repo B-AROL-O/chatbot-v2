@@ -280,7 +280,9 @@ class LexicalIndex:
             with self._lock:
                 rows = self._connect().execute(sql, [_match_expression(terms), *params, limit]).fetchall()
         except sqlite3.Error as exc:
-            logger.warning("lexical search failed for %r: %s", query, exc)
+            # The error, not the query text: a WARNING is shipped at the default level.
+            logger.warning("lexical search failed: %s", exc)
+            logger.debug("lexical search failed for %r", query)
             return []
         return [r[0] for r in rows]
 

@@ -337,7 +337,8 @@ def search_documents(
 
 def _search(query, n_results, identity, category, serial, customer, language) -> list:
     where = build_where(identity, category=category, serial=serial, customer=customer, language=language)
-    logger.info("search_documents: %r (n=%d, where=%r)", query, n_results, where)
+    # DEBUG: the query text, and a filter naming the user and the matricola.
+    logger.debug("search_documents: %r (n=%d, where=%r)", query, n_results, where)
     k = max(n_results, _CANDIDATES)
     dense = _dense_hits(query, where, k if _get_lexical() else n_results)
     lexical = _lexical_hits(query, where, k)
@@ -445,7 +446,7 @@ def read_pages(
         return {"error": "pages must not be empty"}
 
     doc_where = _and(build_where(identity), {"filename": filename})
-    logger.info("read_pages: %r pages=%r printed=%s", filename, wanted, printed)
+    logger.debug("read_pages: %r pages=%r printed=%s", filename, wanted, printed)  # document name: DEBUG
 
     requested = {p: p for p in wanted}
     if printed:

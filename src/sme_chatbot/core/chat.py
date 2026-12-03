@@ -385,7 +385,8 @@ def _dispatch_round_sequentially(calls: list[dict], dispatch, finish_tool: _Fini
             continue
 
         yield ToolCallEvent(name=tc["name"], arguments=args)
-        logger.info("Tool call: %s(%s)", tc["name"], args)
+        # DEBUG: the arguments carry the search query (from the user's question) or SQL text.
+        logger.debug("Tool call: %s(%s)", tc["name"], args)
         result, ok, ms = _run_tool(dispatch, tc["name"], args, "Tool")
         wall_ms += ms
         yield finish_tool(tc["id"], tc["name"], result, ok, ms)
@@ -442,7 +443,7 @@ def _dispatch_round_concurrently(
     for tc, args, invalid in parsed:
         yield ToolCallEvent(name=tc["name"], arguments={} if invalid is not None else args)
         if invalid is None:
-            logger.info("Tool call: %s(%s)", tc["name"], args)
+            logger.debug("Tool call: %s(%s)", tc["name"], args)  # content: DEBUG, see above
 
     valid = [i for i, (_, _, invalid) in enumerate(parsed) if invalid is None]
     if len(valid) <= 1:
@@ -700,7 +701,7 @@ def stream_chat(
                 }
             )
             yield ToolCallEvent(name=name, arguments=args)
-            logger.info("Pre-search: %s(%s)", name, args)
+            logger.debug("Pre-search: %s(%s)", name, args)  # the user's question: DEBUG
             result, ok, ms = _run_tool(domain.dispatch, name, args, "Pre-search")
             timer.record_tool_phase(ms)
             yield finish_tool(call_id, name, result, ok, ms)

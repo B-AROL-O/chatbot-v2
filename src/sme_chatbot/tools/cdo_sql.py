@@ -84,7 +84,7 @@ def query_cdo_db(sql: str) -> dict:
     if not DB_PATH.exists():
         return {"error": f"Database not found at {DB_PATH}."}
 
-    logger.info("query_cdo_db: %s", sql)
+    logger.debug("query_cdo_db: %s", sql)  # SQL text: DEBUG only
     try:
         # Read-only connection as a second line of defence.
         con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
