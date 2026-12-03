@@ -112,7 +112,18 @@ def create_app() -> FastAPI:
 
         setup_telemetry()
 
-    app = FastAPI(title="SME Chatbot API", version=config.APP_VERSION, lifespan=_lifespan)
+    app = FastAPI(
+        title="SME Chatbot API",
+        version=config.APP_VERSION,
+        lifespan=_lifespan,
+        # FastAPI's own OpenTelemetry instrumentation turns on by itself once a global meter
+        # or logger provider is installed (OTEL_*_ENABLED). Its HTTP metrics label
+        # server.address from the client's Host header (unbounded), and its logs export
+        # exception messages, which for a 422 can echo the request body. The exported
+        # metrics are the ones in telemetry/names.py, and logs are the records we already
+        # write. Its tracing is left as it is: the tracer provider is Langfuse's (#23).
+        telemetry={"metrics": False, "logs": False},
+    )
 
     @app.get("/health")
     def health() -> dict:

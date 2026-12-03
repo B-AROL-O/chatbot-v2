@@ -246,3 +246,37 @@ def test_shutdown_is_bounded_when_the_collector_hangs(protocol):
         )
     assert out["shutdown_s"] < 2
     assert out["clean"] is False
+
+
+def test_fastapi_exports_no_metrics_or_logs_of_its_own():
+    # FastAPI instruments itself once global providers exist; with our flags on they do.
+    out = _run(
+        """
+import json
+from fastapi.testclient import TestClient
+from opentelemetry import _logs, metrics
+from opentelemetry.sdk._logs import LoggerProvider
+from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+
+reader = InMemoryMetricReader()
+metrics.set_meter_provider(MeterProvider(metric_readers=[reader]))
+log_exporter = InMemoryLogRecordExporter()
+logger_provider = LoggerProvider()
+logger_provider.add_log_record_processor(SimpleLogRecordProcessor(log_exporter))
+_logs.set_logger_provider(logger_provider)
+
+from sme_chatbot.api.main import create_app
+client = TestClient(create_app(), raise_server_exceptions=False)
+client.get("/health", headers={"Host": "attacker-1.example"})
+invalid = client.post("/chat/message", json={"domain": "sample_manuals", "message": 42}).status_code
+data = reader.get_metrics_data()
+names = sorted({m.name for rm in (data.resource_metrics if data else []) for sm in rm.scope_metrics for m in sm.metrics})
+scopes = sorted({r.instrumentation_scope.name for r in log_exporter.get_finished_logs()})
+print(json.dumps({"invalid": invalid, "metrics": names, "log_scopes": scopes}))
+"""
+    )
+    assert out["invalid"] == 422
+    assert out["metrics"] == []
+    assert "fastapi" not in out["log_scopes"]
