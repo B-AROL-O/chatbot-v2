@@ -28,7 +28,7 @@ from sme_chatbot.core.chat import stream_chat
 from sme_chatbot.core.domains import DOMAINS, documents_domain_for
 from sme_chatbot.core.events import DoneEvent, ErrorEvent, RequestIdentity
 from sme_chatbot.telemetry import names as metric_names
-from sme_chatbot.telemetry.recorder import ERROR_CANCELLED, NULL_RECORDER, NullRecorder
+from sme_chatbot.telemetry.recorder import ERROR_CANCELLED, NULL_RECORDER, NullRecorder, error_type_of
 from sme_chatbot.tools.warmup import warm_up
 
 logger = logging.getLogger(__name__)
@@ -249,6 +249,7 @@ def _finish_request(
     identity: RequestIdentity,
     message: str,
     usage: dict,
+    *,
     setup_ms: int,
     outcome: str,
     turn_started: float,
@@ -313,27 +314,25 @@ def _stream_events(
                 error = event
             yield event_to_sse(event)
     except GeneratorExit:
-        # The client went away: stop the turn too, so an LLM call in flight is reported
-        # as cancelled instead of left open.
+        # The client went away. Closing the turn below reports an LLM call in flight as
+        # cancelled instead of leaving it open.
         outcome, error_type = metric_names.OUTCOME_DISCONNECTED, ERROR_CANCELLED
-        close = getattr(events, "close", None)
-        if close is not None:
-            close()
         raise
     except Exception as exc:  # broad on purpose: must not crash the SSE stream
         logger.exception("chat/message: uncaught error while streaming")
-        outcome, error_type = metric_names.OUTCOME_ERROR, type(exc).__name__
+        outcome, error_type = metric_names.OUTCOME_ERROR, error_type_of(exc)
         yield error_sse(str(exc))
     finally:
+        events.close()
         _finish_request(
             domain_key,
             identity,
             message,
             usage,
-            setup_ms,
-            outcome or _outcome(final, error),
-            turn_started,
-            error_type,
+            setup_ms=setup_ms,
+            outcome=outcome or _outcome(final, error),
+            turn_started=turn_started,
+            error_type=error_type,
         )
 
 
@@ -356,11 +355,20 @@ def _collect_response(
     except Exception as exc:  # broad on purpose: uncaught generator exception -> 500
         logger.exception("chat/message: uncaught error (non-streaming)")
         _finish_request(
-            domain_key, identity, message, usage, setup_ms, metric_names.OUTCOME_ERROR, turn_started, type(exc).__name__
+            domain_key,
+            identity,
+            message,
+            usage,
+            setup_ms=setup_ms,
+            outcome=metric_names.OUTCOME_ERROR,
+            turn_started=turn_started,
+            error_type=error_type_of(exc),
         )
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
-    _finish_request(domain_key, identity, message, usage, setup_ms, _outcome(final, error), turn_started)
+    _finish_request(
+        domain_key, identity, message, usage, setup_ms=setup_ms, outcome=_outcome(final, error), turn_started=turn_started
+    )
 
     if error is not None:
         raise HTTPException(status_code=500, detail=error.message)

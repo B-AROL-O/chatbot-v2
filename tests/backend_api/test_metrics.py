@@ -7,10 +7,8 @@ anything identifying.
 
 from __future__ import annotations
 
-from dataclasses import replace
-from types import SimpleNamespace
-
 import pytest
+from conftest import FakeLLM, llm_chunk, tool_call, usage_chunk
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
@@ -23,55 +21,25 @@ SECRET_MESSAGE = "where is the manual for matricola 987654?"
 USER_ID = "alice@example.com"
 
 
-def _chunk(content=None, tool_calls=None, finish_reason=None):
-    delta = SimpleNamespace(content=content, tool_calls=tool_calls)
-    return SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason=finish_reason)], usage=None, model=None)
-
-
-def _usage(prompt_tokens, completion_tokens):
-    usage = SimpleNamespace(prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)
-    return SimpleNamespace(choices=[], usage=usage, model="served-model-0613")
-
-
-def _tool_call(name, arguments='{"query": "x"}'):
-    function = SimpleNamespace(name=name, arguments=arguments)
-    return [SimpleNamespace(index=0, id="call_1", function=function)]
-
-
-class FakeLLM:
-    def __init__(self, rounds):
-        self._rounds = list(rounds)
-        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
-
-    def _create(self, **_kwargs):
-        rounds = self._rounds.pop(0)
-        if isinstance(rounds, Exception):
-            raise rounds
-        return iter(rounds)
-
-
 class LLMUnreachable(Exception):
     pass
 
 
 def _tool_then_answer(tool_name="search_manuals"):
     return [
-        [_chunk(tool_calls=_tool_call(tool_name)), _chunk(finish_reason="tool_calls"), _usage(100, 10)],
-        [_chunk(content="The answer."), _chunk(finish_reason="stop"), _usage(200, 20)],
+        [llm_chunk(tool_calls=tool_call(tool_name)), llm_chunk(finish_reason="tool_calls"), usage_chunk(100, 10)],
+        [llm_chunk(content="The answer."), llm_chunk(finish_reason="stop"), usage_chunk(200, 20)],
     ]
 
 
 @pytest.fixture()
-def reader(monkeypatch):
+def reader(monkeypatch, stub_manuals_dispatch):
     reader = InMemoryMetricReader()
     provider = MeterProvider(metric_readers=[reader])
     monkeypatch.setattr(config, "OTEL_METRICS_ENABLED", True)
     monkeypatch.setattr(
         main_mod, "_recorder", OtelRecorder(model="test-model", base_url=config.LLM_BASE_URL, meter_provider=provider)
     )
-    # The manuals tools without Chroma: every call answers at once.
-    domain = main_mod.DOMAINS["sample_manuals"]
-    monkeypatch.setitem(main_mod.DOMAINS, "sample_manuals", replace(domain, dispatch=lambda name, args: "{}"))
     yield reader
     provider.shutdown()
 
@@ -191,8 +159,8 @@ def test_a_failed_llm_call_is_reported_with_its_error_type(app_client, monkeypat
 
 
 def test_a_turn_that_hit_the_round_limit_is_counted_as_such(app_client, monkeypatch, reader):
-    tool_round = [_chunk(tool_calls=_tool_call("search_manuals")), _chunk(finish_reason="tool_calls")]
-    rounds = [tool_round] * 6 + [[_chunk(content="Forced."), _chunk(finish_reason="stop")]]
+    tool_round = [llm_chunk(tool_calls=tool_call("search_manuals")), llm_chunk(finish_reason="tool_calls")]
+    rounds = [tool_round] * 6 + [[llm_chunk(content="Forced."), llm_chunk(finish_reason="stop")]]
     _post(app_client, monkeypatch, rounds)
 
     [requests] = _points(_metrics(reader)["sme_chatbot.chat.requests"])
@@ -214,7 +182,7 @@ def test_a_client_disconnect_mid_answer_is_reported_as_cancelled(monkeypatch, re
     from sme_chatbot.core.chat import stream_chat
     from sme_chatbot.core.events import RequestIdentity
 
-    llm = FakeLLM([[_chunk(content="The "), _chunk(content="answer."), _chunk(finish_reason="stop")]])
+    llm = FakeLLM([[llm_chunk(content="The "), llm_chunk(content="answer."), llm_chunk(finish_reason="stop")]])
     events = stream_chat(
         llm,
         model="test-model",

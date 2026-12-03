@@ -95,9 +95,8 @@ class _TurnTimer:
         # Start of the LLM call in flight, so a call that raises is still reported.
         self._open_call: float | None = None
 
-    def start_llm_call(self) -> float:
+    def start_llm_call(self) -> None:
         self._open_call = _now()
-        return self._open_call
 
     def fail_open_call(self, error_type: str) -> None:
         """Report the LLM call in flight, if any, as ended by ``error_type``."""
@@ -109,31 +108,31 @@ class _TurnTimer:
         if self.ttft_ms is None:
             self.ttft_ms = _ms(_now() - self._start)
 
-    def record_llm_call(
-        self, round_num: int, started: float, first_chunk: float | None, finish: str, meta: _CallMeta | None = None
-    ) -> None:
+    def record_llm_call(self, round_num: int, first_chunk: float | None, finish: str, meta: _CallMeta) -> None:
+        """Record the call started by :meth:`start_llm_call`, which ended normally."""
+        started, self._open_call = self._open_call, None
+        duration = _now() - started
+        first_chunk_s = None if first_chunk is None else first_chunk - started
         call = {
             "round": round_num,
-            "first_chunk_ms": None if first_chunk is None else _ms(first_chunk - started),
-            "total_ms": _ms(_now() - started),
+            "first_chunk_ms": None if first_chunk_s is None else _ms(first_chunk_s),
+            "total_ms": _ms(duration),
             "finish": finish,
         }
         # Only what the server reported, so a call without usage keeps the old shape.
-        if meta is not None:
-            if meta.input_tokens is not None:
-                call["input_tokens"] = meta.input_tokens
-            if meta.output_tokens is not None:
-                call["output_tokens"] = meta.output_tokens
-            if meta.model:
-                call["response_model"] = meta.model
+        if meta.input_tokens is not None:
+            call["input_tokens"] = meta.input_tokens
+        if meta.output_tokens is not None:
+            call["output_tokens"] = meta.output_tokens
+        if meta.model:
+            call["response_model"] = meta.model
         self.llm_calls.append(call)
-        self._open_call = None
         self._recorder.llm_call(
-            duration_s=_now() - started,
-            first_chunk_s=None if first_chunk is None else first_chunk - started,
-            input_tokens=meta.input_tokens if meta else None,
-            output_tokens=meta.output_tokens if meta else None,
-            response_model=meta.model if meta else None,
+            duration_s=duration,
+            first_chunk_s=first_chunk_s,
+            input_tokens=meta.input_tokens,
+            output_tokens=meta.output_tokens,
+            response_model=meta.model,
         )
 
     def record_tool(self, name: str, ms: int, ok: bool) -> None:
@@ -507,7 +506,7 @@ def _stream_final_call(
     on ``max_tokens`` is recorded as ``"length"`` whatever ``label`` says, so the eval report
     counts it.
     """
-    started = timer.start_llm_call()
+    timer.start_llm_call()
     first_chunk: float | None = None
     stripper = _ThinkStripper()
     visible = ""
@@ -531,7 +530,7 @@ def _stream_final_call(
                 yield TokenEvent(text=piece)
     if finish_reason == "content_filter":
         raise OutputFiltered(flagged)
-    timer.record_llm_call(round_num, started, first_chunk, "length" if finish_reason == "length" else label, meta)
+    timer.record_llm_call(round_num, first_chunk, "length" if finish_reason == "length" else label, meta)
     return visible, finish_reason
 
 
@@ -610,7 +609,7 @@ def stream_chat(
     llm_api: str = CHAT_COMPLETIONS,
     tool_concurrency: int = DEFAULT_TOOL_CONCURRENCY,
     include_usage: bool = False,
-    recorder: NullRecorder | None = None,
+    recorder: NullRecorder = NULL_RECORDER,
 ) -> Iterator[ChatEvent]:
     """Run one user turn against ``domain`` and yield ``ChatEvent``s.
 
@@ -640,7 +639,7 @@ def stream_chat(
     ``usage["input_tokens"]`` / ``usage["output_tokens"]``.
 
     ``recorder``: receives every finished (or failed) LLM call and tool call, for metrics
-    (``telemetry/recorder.py``). ``None`` records nothing.
+    (``telemetry/recorder.py``). The default records nothing.
     """
     # DEBUG: the user's message is conversation content, kept out of shipped logs (#22, #26).
     logger.debug(
@@ -675,7 +674,7 @@ def stream_chat(
     known_tools = {t["function"]["name"] for t in domain.tool_definitions}
     if domain.pre_search is not None:
         known_tools.add(domain.pre_search[0])
-    timer = _TurnTimer(recorder or NULL_RECORDER, frozenset(known_tools))
+    timer = _TurnTimer(recorder, frozenset(known_tools))
     finish_tool = partial(_finish_tool, messages=messages, timer=timer, all_citations=all_citations)
     # Accumulated visible text for the *whole turn*, not just the last round.
     # A `TokenEvent` is emitted for every visible delta of every round, so a
@@ -707,7 +706,7 @@ def stream_chat(
             yield finish_tool(call_id, name, result, ok, ms)
 
         for round_num in range(max_tool_rounds + 1):
-            call_started = timer.start_llm_call()
+            timer.start_llm_call()
             first_chunk_at: float | None = None
             stream = open_stream(client, llm_api, model, messages, domain.tool_definitions, gen_params)
 
@@ -767,7 +766,7 @@ def stream_chat(
                 )
             else:
                 finish = "stop"
-            timer.record_llm_call(round_num, call_started, first_chunk_at, finish, meta)
+            timer.record_llm_call(round_num, first_chunk_at, finish, meta)
 
             if not wants_tools:
                 if finish == "length" and not visible_accum.strip():

@@ -29,9 +29,6 @@ from typing import Literal
 #: Release of https://github.com/open-telemetry/semantic-conventions-genai the
 #: ``gen_ai.*`` names below were copied from.
 SEMCONV_GENAI_VERSION = "0.1.0"
-#: Core semantic-conventions release that GenAI release depends on
-#: (``error.type``, ``server.*``).
-SEMCONV_CORE_VERSION = "1.45.0"
 
 # --- Bucket boundaries -------------------------------------------------------
 
@@ -68,13 +65,12 @@ SERVER_PORT = "server.port"
 
 #: Chat domain key (``sample_cdo`` | ``sample_manuals`` | ``documents``).
 SME_DOMAIN = "sme_chatbot.domain"
-#: How a chat request ended; one of :data:`OUTCOMES`.
+#: How a chat request ended: one of the ``OUTCOME_*`` values below.
 SME_OUTCOME = "sme_chatbot.outcome"
 
 # --- Well-known attribute values ---------------------------------------------
 
 OPERATION_CHAT = "chat"
-OPERATION_EXECUTE_TOOL = "execute_tool"
 OPERATION_INVOKE_AGENT = "invoke_agent"
 
 #: ``gen_ai.provider.name`` values the backend may report. The semconv value
@@ -82,7 +78,6 @@ OPERATION_INVOKE_AGENT = "invoke_agent"
 #: it behind a proxy.
 PROVIDER_OPENAI = "openai"
 PROVIDER_AZURE_OPENAI = "azure.ai.openai"
-PROVIDER_OLLAMA = "ollama"
 
 #: The backend sends and receives text only. The semconv requires ``unknown``
 #: when the modality can't be reliably determined; here it can.
@@ -98,7 +93,6 @@ OUTCOME_OK = "ok"
 OUTCOME_ROUND_LIMIT = "round_limit"
 OUTCOME_ERROR = "error"
 OUTCOME_DISCONNECTED = "disconnected"
-OUTCOMES = (OUTCOME_OK, OUTCOME_ROUND_LIMIT, OUTCOME_ERROR, OUTCOME_DISCONNECTED)
 
 # --- Metrics -----------------------------------------------------------------------
 

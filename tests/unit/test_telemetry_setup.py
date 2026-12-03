@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import os
-import socket
 import subprocess
 import sys
 
@@ -35,21 +34,23 @@ _BASE_ENV = {
 }
 
 
-def _run(code: str, **env: str) -> dict:
-    """Run ``code`` in a fresh interpreter; it must print one JSON object last."""
-    full_env = {**os.environ, **_BASE_ENV, **env}
-    proc = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, env=full_env, timeout=60, check=False
+def _python(code: str, **env: str) -> subprocess.CompletedProcess:
+    """Run ``code`` in a fresh interpreter with ``_BASE_ENV`` plus ``env``."""
+    return subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        env={**os.environ, **_BASE_ENV, **env},
+        timeout=60,
+        check=False,
     )
+
+
+def _run(code: str, **env: str) -> dict:
+    """Run ``code`` in a fresh interpreter; it must succeed and print one JSON object last."""
+    proc = _python(code, **env)
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout.strip().splitlines()[-1])
-
-
-def _closed_port_endpoint() -> str:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    return f"http://127.0.0.1:{port}"
 
 
 # --- Flags off ----------------------------------------------------------------------
@@ -108,14 +109,7 @@ def test_per_signal_protocol_overrides_the_general_one():
 
 
 def test_unsupported_protocol_fails_at_startup():
-    proc = subprocess.run(
-        [sys.executable, "-c", "import sme_chatbot.config"],
-        capture_output=True,
-        text=True,
-        env={**os.environ, **_BASE_ENV, "OTEL_EXPORTER_OTLP_PROTOCOL": "http/json"},
-        timeout=60,
-        check=False,
-    )
+    proc = _python("import sme_chatbot.config", OTEL_EXPORTER_OTLP_PROTOCOL="http/json")
     assert proc.returncode != 0
     assert "OTEL_EXPORTER_OTLP_PROTOCOL" in proc.stderr
 
@@ -174,19 +168,14 @@ print(json.dumps({
 """
 
 
-def test_setup_installs_global_providers_once():
-    out = _run(
-        _SETUP, OTEL_METRICS_ENABLED="true", OTEL_LOGS_ENABLED="true", OTEL_EXPORTER_OTLP_ENDPOINT=_closed_port_endpoint()
-    )
-    assert out["same"] is True
-    assert out["global_meter"] is True
-    assert out["global_logger"] is True
-
-
-def test_setup_installs_only_the_enabled_signal():
-    out = _run(_SETUP, OTEL_METRICS_ENABLED="true", OTEL_EXPORTER_OTLP_ENDPOINT=_closed_port_endpoint())
+def test_metrics_only_installs_the_meter_provider_with_the_default_resource(closed_port):
+    out = _run(_SETUP, OTEL_METRICS_ENABLED="true", OTEL_EXPORTER_OTLP_ENDPOINT=f"http://127.0.0.1:{closed_port}")
     assert out["global_meter"] is True
     assert out["global_logger"] is False
+    resource = out["resource"]
+    assert resource["service.name"] == "sme-chatbot-api"
+    assert resource["service.version"] == "9.9.9-test"
+    assert resource["service.instance.id"]
 
 
 def test_setup_returns_none_when_both_flags_are_off(monkeypatch):
@@ -195,19 +184,11 @@ def test_setup_returns_none_when_both_flags_are_off(monkeypatch):
     assert telemetry_setup.setup_telemetry() is None
 
 
-def test_resource_defaults():
-    out = _run(_SETUP, OTEL_METRICS_ENABLED="true", OTEL_EXPORTER_OTLP_ENDPOINT=_closed_port_endpoint())
-    resource = out["resource"]
-    assert resource["service.name"] == "sme-chatbot-api"
-    assert resource["service.version"] == "9.9.9-test"
-    assert resource["service.instance.id"]
-
-
-def test_environment_overrides_resource_defaults():
+def test_environment_overrides_resource_defaults(closed_port):
     out = _run(
         _SETUP,
         OTEL_METRICS_ENABLED="true",
-        OTEL_EXPORTER_OTLP_ENDPOINT=_closed_port_endpoint(),
+        OTEL_EXPORTER_OTLP_ENDPOINT=f"http://127.0.0.1:{closed_port}",
         OTEL_SERVICE_NAME="acme-chatbot",
         OTEL_RESOURCE_ATTRIBUTES="deployment.environment.name=staging,service.version=override",
     )
@@ -218,32 +199,30 @@ def test_environment_overrides_resource_defaults():
 
 
 @pytest.mark.parametrize("protocol", ["http/protobuf", "grpc"])
-def test_shutdown_is_bounded_when_the_collector_is_unreachable(protocol):
+def test_both_signals_install_once_and_shut_down_in_bounded_time_when_unreachable(protocol, closed_port):
     out = _run(
         _SETUP,
         OTEL_METRICS_ENABLED="true",
         OTEL_LOGS_ENABLED="true",
         OTEL_EXPORTER_OTLP_PROTOCOL=protocol,
-        OTEL_EXPORTER_OTLP_ENDPOINT=_closed_port_endpoint(),
+        OTEL_EXPORTER_OTLP_ENDPOINT=f"http://127.0.0.1:{closed_port}",
     )
+    assert out["same"] is True
+    assert out["global_meter"] is True
+    assert out["global_logger"] is True
     assert out["shutdown_s"] < 2
 
 
 @pytest.mark.parametrize("protocol", ["http/protobuf", "grpc"])
-def test_shutdown_is_bounded_when_the_collector_hangs(protocol):
-    # A listening socket that never accepts: connections complete in the kernel's
-    # backlog and then nothing answers, so each export waits for its own timeout (10 s).
-    with socket.socket() as blackhole:
-        blackhole.bind(("127.0.0.1", 0))
-        blackhole.listen(16)
-        port = blackhole.getsockname()[1]
-        out = _run(
-            _SETUP,
-            OTEL_METRICS_ENABLED="true",
-            OTEL_LOGS_ENABLED="true",
-            OTEL_EXPORTER_OTLP_PROTOCOL=protocol,
-            OTEL_EXPORTER_OTLP_ENDPOINT=f"http://127.0.0.1:{port}",
-        )
+def test_shutdown_is_bounded_when_the_collector_hangs(protocol, hanging_port):
+    # Each export waits for its own timeout (10 s) on a collector that never answers.
+    out = _run(
+        _SETUP,
+        OTEL_METRICS_ENABLED="true",
+        OTEL_LOGS_ENABLED="true",
+        OTEL_EXPORTER_OTLP_PROTOCOL=protocol,
+        OTEL_EXPORTER_OTLP_ENDPOINT=f"http://127.0.0.1:{hanging_port}",
+    )
     assert out["shutdown_s"] < 2
     assert out["clean"] is False
 

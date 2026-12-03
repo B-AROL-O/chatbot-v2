@@ -5,9 +5,11 @@
 the same calls into the instruments named in ``names.py``; it imports the
 OpenTelemetry API only when constructed.
 
-Labels are built here and nowhere else, from fixed values and from the
-allowlist in ``names.ALLOWED_ATTRIBUTES``: never a user id, matricola, message
-text, document id or SQL text.
+Labels are built here from fixed values and from what the callers pass, and
+each is checked against its metric's allowlist in ``names.py``: never a user id,
+matricola, message text, document id or SQL text. The one value the model
+chooses, a tool name, is bounded by the chat loop before it arrives
+(:data:`UNKNOWN_TOOL`).
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ ERROR_CONTENT_FILTER = "content_filter"
 
 def error_type_of(exc: BaseException) -> str:
     """Low-cardinality ``error.type`` for an exception: its class name (``APITimeoutError``...)."""
-    return type(exc).__name__ or names.ERROR_TYPE_OTHER
+    return type(exc).__name__
 
 
 class NullRecorder:

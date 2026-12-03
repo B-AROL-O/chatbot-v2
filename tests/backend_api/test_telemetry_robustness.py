@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import os
-import socket
 import subprocess
 import sys
 
@@ -85,24 +84,6 @@ def _run_chats(**env: str) -> dict:
 @pytest.fixture(scope="module")
 def baseline() -> dict:
     return _run_chats()
-
-
-@pytest.fixture()
-def closed_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    return port  # closed again: connections are refused
-
-
-@pytest.fixture()
-def hanging_port():
-    # Listening but never accepting: connections sit in the backlog and no reply
-    # ever comes, so each export blocks for its whole timeout.
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        sock.listen(64)
-        yield sock.getsockname()[1]
 
 
 @pytest.mark.parametrize("protocol", ["http/protobuf", "grpc"])

@@ -19,6 +19,7 @@ drops when full, and each export gives up after ``OTEL_EXPORTER_OTLP_TIMEOUT``.
 from __future__ import annotations
 
 import atexit
+import importlib
 import logging
 import threading
 import time
@@ -43,8 +44,11 @@ logger = logging.getLogger(__name__)
 #: collector is down.
 SHUTDOWN_TIMEOUT_S = 5.0
 
-GRPC = "grpc"
-HTTP_PROTOBUF = "http/protobuf"
+#: OTLP exporter module per protocol (the values of ``config.OTLP_PROTOCOLS``).
+_EXPORTER_PACKAGES = {
+    "grpc": "opentelemetry.exporter.otlp.proto.grpc",
+    "http/protobuf": "opentelemetry.exporter.otlp.proto.http",
+}
 
 
 @dataclass
@@ -186,26 +190,21 @@ def reattach_log_handler() -> None:
         attach_log_handler(_telemetry.logger_provider)
 
 
+def _exporter_class(protocol: str, module: str, name: str):
+    package = _EXPORTER_PACKAGES.get(protocol)
+    if package is None:
+        raise ValueError(f"unsupported OTLP protocol {protocol!r}")
+    return getattr(importlib.import_module(f"{package}.{module}"), name)
+
+
 def metric_exporter_class(protocol: str):
     """The OTLP metric exporter class for ``protocol`` (``grpc`` or ``http/protobuf``)."""
-    if protocol == GRPC:
-        from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
-    elif protocol == HTTP_PROTOBUF:
-        from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
-    else:
-        raise ValueError(f"unsupported OTLP protocol {protocol!r}")
-    return OTLPMetricExporter
+    return _exporter_class(protocol, "metric_exporter", "OTLPMetricExporter")
 
 
 def log_exporter_class(protocol: str):
     """The OTLP log exporter class for ``protocol`` (``grpc`` or ``http/protobuf``)."""
-    if protocol == GRPC:
-        from opentelemetry.exporter.otlp.proto.grpc._log_exporter import OTLPLogExporter
-    elif protocol == HTTP_PROTOBUF:
-        from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
-    else:
-        raise ValueError(f"unsupported OTLP protocol {protocol!r}")
-    return OTLPLogExporter
+    return _exporter_class(protocol, "_log_exporter", "OTLPLogExporter")
 
 
 def build_resource() -> Resource:

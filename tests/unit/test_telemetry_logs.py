@@ -8,33 +8,20 @@ import logging
 
 import pytest
 from opentelemetry.sdk._logs import LoggerProvider
-from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 
 from sme_chatbot.telemetry import setup as telemetry_setup
-
-
-@pytest.fixture()
-def exported():
-    """An in-memory OTLP log pipeline attached as in production; detached afterwards."""
-    provider = LoggerProvider()
-    exporter = InMemoryLogRecordExporter()
-    provider.add_log_record_processor(SimpleLogRecordProcessor(exporter))
-    telemetry_setup.attach_log_handler(provider)
-    yield exporter
-    telemetry_setup.detach_log_handler(provider)
-    provider.shutdown()
 
 
 def _bodies(exporter) -> list[tuple[str, str]]:
     return [(r.instrumentation_scope.name, str(r.log_record.body)) for r in exporter.get_finished_logs()]
 
 
-def test_records_reach_the_exporter_and_still_reach_stdout(exported, caplog):
+def test_records_reach_the_exporter_and_still_reach_stdout(exported_logs, caplog):
     caplog.set_level(logging.INFO)
 
     logging.getLogger("sme_chatbot.api.main").info("chat/message domain=%s", "documents")
 
-    assert _bodies(exported) == [("sme_chatbot.api.main", "chat/message domain=documents")]
+    assert _bodies(exported_logs) == [("sme_chatbot.api.main", "chat/message domain=documents")]
     # The root logger's other handlers (pytest's capture here, stdout in production) still get it.
     assert "chat/message domain=documents" in caplog.text
 
@@ -51,7 +38,7 @@ def uvicorn_logging(monkeypatch):
 def test_uvicorn_records_are_exported_exactly_once(request, configured_by_uvicorn, caplog):
     if configured_by_uvicorn:
         request.getfixturevalue("uvicorn_logging")
-    exporter = request.getfixturevalue("exported")
+    exporter = request.getfixturevalue("exported_logs")
     caplog.set_level(logging.INFO)
 
     logging.getLogger("uvicorn.access").info('127.0.0.1 - "GET /health HTTP/1.1" 200')
@@ -60,23 +47,23 @@ def test_uvicorn_records_are_exported_exactly_once(request, configured_by_uvicor
     assert [scope for scope, _ in _bodies(exporter)] == ["uvicorn.access", "uvicorn.error"]
 
 
-def test_exported_records_carry_no_attribute_of_ours(exported):
+def test_exported_records_carry_no_attribute_of_ours(exported_logs):
     logging.getLogger("sme_chatbot.api.main").warning("chat/message domain=%s", "documents")
 
-    [record] = exported.get_finished_logs()
+    [record] = exported_logs.get_finished_logs()
     assert not [key for key in (record.log_record.attributes or {}) if "sme" in key]
 
 
-def test_opentelemetry_records_are_never_exported(exported, caplog):
-    # An exporter's failure warning, exported, would fail to export in turn.
+def test_opentelemetry_records_are_never_exported(exported_logs, caplog):
+    # An exporter's failure warning, if exported, would fail to export in turn.
     caplog.set_level(logging.INFO)
 
     logging.getLogger("opentelemetry.exporter.otlp.proto.http.metric_exporter").warning("Transient error")
 
-    assert _bodies(exported) == []
+    assert _bodies(exported_logs) == []
 
 
-def test_attaching_twice_adds_one_handler(uvicorn_logging, exported):
+def test_attaching_twice_adds_one_handler(uvicorn_logging, exported_logs):
     provider = next(iter(telemetry_setup._log_handlers))
     handler = telemetry_setup.attach_log_handler(provider)
 
@@ -84,7 +71,7 @@ def test_attaching_twice_adds_one_handler(uvicorn_logging, exported):
         assert logging.getLogger(name).handlers.count(handler) == 1
 
 
-def test_reattach_restores_the_handlers_uvicorn_dropped(exported, uvicorn_logging, monkeypatch):
+def test_reattach_restores_the_handlers_uvicorn_dropped(exported_logs, uvicorn_logging, monkeypatch):
     # create_app attached the handler; then uvicorn configured its loggers (uvicorn_logging).
     provider = next(iter(telemetry_setup._log_handlers))
     monkeypatch.setattr(telemetry_setup, "_telemetry", telemetry_setup.Telemetry(None, provider))

@@ -52,9 +52,10 @@ def _get_positive_int(name: str, default: int) -> int:
     return value
 
 
-def _get_choice(name: str, choices: tuple[str, ...]) -> str:
-    """One of ``choices`` (case-insensitive); unset or blank -> the first, junk -> a startup error."""
-    raw = os.environ.get(name, "").strip().lower() or choices[0]
+def _get_choice(name: str, choices: tuple[str, ...], default: str | None = None) -> str:
+    """One of ``choices`` (case-insensitive); unset or blank -> ``default`` (else the first),
+    junk -> a startup error."""
+    raw = os.environ.get(name, "").strip().lower() or default or choices[0]
     if raw not in choices:
         raise ValueError(f"{name}={raw!r} must be one of {', '.join(choices)}")
     return raw
@@ -194,15 +195,11 @@ OTEL_LOGS_ENABLED = _get_bool("OTEL_LOGS_ENABLED", "false")
 # which load_dotenv() above has already put in os.environ.
 OTLP_PROTOCOLS = ("http/protobuf", "grpc")
 OTEL_EXPORTER_OTLP_PROTOCOL = _get_choice("OTEL_EXPORTER_OTLP_PROTOCOL", OTLP_PROTOCOLS)
-OTEL_EXPORTER_OTLP_METRICS_PROTOCOL = (
-    _get_choice("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", OTLP_PROTOCOLS)
-    if os.environ.get("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", "").strip()
-    else OTEL_EXPORTER_OTLP_PROTOCOL
+OTEL_EXPORTER_OTLP_METRICS_PROTOCOL = _get_choice(
+    "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", OTLP_PROTOCOLS, default=OTEL_EXPORTER_OTLP_PROTOCOL
 )
-OTEL_EXPORTER_OTLP_LOGS_PROTOCOL = (
-    _get_choice("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", OTLP_PROTOCOLS)
-    if os.environ.get("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "").strip()
-    else OTEL_EXPORTER_OTLP_PROTOCOL
+OTEL_EXPORTER_OTLP_LOGS_PROTOCOL = _get_choice(
+    "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", OTLP_PROTOCOLS, default=OTEL_EXPORTER_OTLP_PROTOCOL
 )
 # service.name when neither OTEL_SERVICE_NAME nor OTEL_RESOURCE_ATTRIBUTES sets one.
 OTEL_DEFAULT_SERVICE_NAME = "sme-chatbot-api"

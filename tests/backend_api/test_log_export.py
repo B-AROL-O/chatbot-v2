@@ -5,39 +5,21 @@ content as stdout, and the conversation itself is logged only at DEBUG.
 from __future__ import annotations
 
 import logging
-from types import SimpleNamespace
 
 import pytest
-from opentelemetry.sdk._logs import LoggerProvider
-from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
+from conftest import FakeLLM, llm_chunk, tool_call
 
 import sme_chatbot.api.main as main_mod
-from sme_chatbot.telemetry import setup as telemetry_setup
 
 SECRET_MESSAGE = "where is the manual for matricola 987654?"
 ANSWER = "It is in binder 7."
 
 
-def _chunk(content=None, finish_reason=None):
-    delta = SimpleNamespace(content=content, tool_calls=None)
-    return SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason=finish_reason)])
-
-
 @pytest.fixture()
-def exported(monkeypatch):
-    provider = LoggerProvider()
-    exporter = InMemoryLogRecordExporter()
-    provider.add_log_record_processor(SimpleLogRecordProcessor(exporter))
-    telemetry_setup.attach_log_handler(provider)
-    llm = SimpleNamespace(
-        chat=SimpleNamespace(
-            completions=SimpleNamespace(create=lambda **_kw: iter([_chunk(ANSWER), _chunk(finish_reason="stop")]))
-        )
-    )
-    monkeypatch.setattr(main_mod, "_client", llm)
-    yield exporter
-    telemetry_setup.detach_log_handler(provider)
-    provider.shutdown()
+def exported(monkeypatch, exported_logs):
+    """The OTLP log exporter, with an LLM that answers at once."""
+    monkeypatch.setattr(main_mod, "_client", FakeLLM([[llm_chunk(ANSWER), llm_chunk(finish_reason="stop")]]))
+    return exported_logs
 
 
 def _chat(app_client):
@@ -76,21 +58,14 @@ def test_at_debug_the_conversation_is_logged(app_client, exported, caplog):
     assert ANSWER in caplog.text
 
 
-def test_tool_call_arguments_are_not_logged_below_debug(app_client, exported, caplog, monkeypatch):
-    from dataclasses import replace
-
-    domain = main_mod.DOMAINS["sample_manuals"]
-    monkeypatch.setitem(main_mod.DOMAINS, "sample_manuals", replace(domain, dispatch=lambda name, args: "{}"))
-    call = SimpleNamespace(
-        index=0, id="c1", function=SimpleNamespace(name="search_manuals", arguments='{"query": "matricola 987654"}')
-    )
+def test_tool_call_arguments_are_not_logged_below_debug(
+    app_client, exported, caplog, monkeypatch, stub_manuals_dispatch
+):
     tool_round = [
-        SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=None, tool_calls=[call]), finish_reason=None)]),
-        _chunk(finish_reason="tool_calls"),
+        llm_chunk(tool_calls=tool_call("search_manuals", '{"query": "matricola 987654"}')),
+        llm_chunk(finish_reason="tool_calls"),
     ]
-    rounds = [tool_round, [_chunk(ANSWER), _chunk(finish_reason="stop")]]
-    llm = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **_kw: iter(rounds.pop(0)))))
-    monkeypatch.setattr(main_mod, "_client", llm)
+    monkeypatch.setattr(main_mod, "_client", FakeLLM([tool_round, [llm_chunk(ANSWER), llm_chunk(finish_reason="stop")]]))
     caplog.set_level(logging.INFO)
 
     _chat(app_client)
