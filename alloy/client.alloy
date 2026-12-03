@@ -2,9 +2,10 @@
 // shared Loki at LOKI_URL (set in .env).
 //
 // Adapted from external/observability/docs/guides/connect-an-application.md
-// (Option A, validated against grafana/alloy:v1.20.1). Logs only, for now:
-// the application does not export OTLP yet, so the guide's
-// metrics/traces pipelines are left out until it does.
+// (Option A, validated against grafana/alloy:v1.20.1). Also receives OTLP
+// from chatbot-api when it exports it (OTEL_METRICS_ENABLED /
+// OTEL_LOGS_ENABLED, issue #22): metrics are forwarded as OTLP to
+// METRICS_OTLP_URL, logs join the container logs in Loki. No traces yet (#23).
 //
 // Validate before restarting:
 //   docker run --rm -v "$PWD/alloy:/etc/alloy:ro" grafana/alloy:v1.20.1 validate /etc/alloy
@@ -77,4 +78,79 @@ loki.write "ingest" {
     env      = sys.env("ALLOY_ENV"),
     hostname = sys.env("HOSTNAME_LABEL"),
   }
+}
+
+// --- OTLP from chatbot-api ---------------------------------------------------
+//
+// chatbot-api pushes here when OTEL_EXPORTER_OTLP_ENDPOINT points at this
+// service (http://alloy:4318 on the compose network; ports not published on the
+// host). With both OTEL_*_ENABLED flags off nothing arrives and these
+// components sit idle.
+
+otelcol.receiver.otlp "app" {
+  grpc {
+    endpoint = "0.0.0.0:4317"
+  }
+
+  http {
+    endpoint = "0.0.0.0:4318"
+  }
+
+  output {
+    metrics = [otelcol.processor.batch.app.input]
+    logs    = [otelcol.processor.batch.app.input]
+  }
+}
+
+otelcol.processor.batch "app" {
+  output {
+    metrics = [otelcol.exporter.otlphttp.metrics.input]
+    logs    = [otelcol.exporter.loki.app.input]
+  }
+}
+
+// Metrics: forwarded unchanged, as OTLP/HTTP, to whatever backend the deployment
+// uses (METRICS_OTLP_URL is its base URL; /v1/metrics is appended). The names and
+// labels are the application's own (src/sme_chatbot/telemetry/names.py).
+// Unset, the URL falls back to an address that refuses connections: metrics
+// sent here are then dropped with an error in `docker compose logs alloy`,
+// and the log pipelines above keep working.
+otelcol.exporter.otlphttp "metrics" {
+  client {
+    endpoint = coalesce(sys.env("METRICS_OTLP_URL"), "http://127.0.0.1:9")
+    auth     = otelcol.auth.basic.metrics.handler
+  }
+}
+
+otelcol.auth.basic "metrics" {
+  username = sys.env("METRICS_OTLP_USERNAME")
+  password = sys.env("METRICS_OTLP_PASSWORD")
+}
+
+// Logs: into the same Loki stream labels as the container logs above, so one
+// query finds both. Warning: with OTEL_LOGS_ENABLED=true AND the container log
+// scraping above, every chatbot-api line reaches Loki twice (once from stdout,
+// once over OTLP); see docs/procedures/docker-deployment.md.
+otelcol.exporter.loki "app" {
+  forward_to = [loki.process.otlp.receiver]
+}
+
+loki.process "otlp" {
+  // otelcol.exporter.loki adds `instance` (service.instance.id, a new value on every
+  // restart: a new stream each time) besides `level` and `exporter="OTLP"`. The id
+  // stays in the line's JSON; `exporter` tells these lines from the scraped ones.
+  stage.label_drop {
+    values = ["instance"]
+  }
+
+  stage.static_labels {
+    values = {
+      job             = "chatbot",
+      service_name    = "chatbot",
+      brand           = sys.env("LOKI_BRAND"),
+      compose_service = "chatbot-api",
+    }
+  }
+
+  forward_to = [loki.write.ingest.receiver]
 }

@@ -68,6 +68,10 @@ Runtime — answering a chat message
           → api/auth.py  AUTH_MODE=dev | jwt (Entra ID JWKS) → RequestIdentity
           → core/chat.py: stream_chat()  ⇄  LLM endpoint (OpenAI-compatible, LLM_BASE_URL)
                                             [traced to Langfuse when LANGFUSE_ENABLED]
+          → telemetry/ (OTEL_METRICS_ENABLED / OTEL_LOGS_ENABLED, off by default)
+              recorder.py ← per request (api/main.py), per LLM / tool call (core/chat.py)
+              setup.py    → OTLP metrics + log records → any collector (OTEL_EXPORTER_OTLP_*)
+                            e.g. the stack's Alloy: metrics → METRICS_OTLP_URL, logs → Loki
               dispatches the tools of the request's domain:
               sample_cdo     ├── tools/cdo_sql.py     query_cdo_db (read-only SQL) → data/cdo.db
                              ├── tools/cdo_rag.py     search_docs                 → cdo_docs
@@ -100,7 +104,7 @@ Runtime — answering a chat message
 | `src/sme_chatbot/telemetry/setup.py` | Installs the global OTel meter/logger providers when `OTEL_METRICS_ENABLED` / `OTEL_LOGS_ENABLED` is on (never the tracer provider: that is Langfuse's). Imported only inside that branch of `create_app`, so with both off no SDK module loads. Exporter class by `OTEL_EXPORTER_OTLP_*PROTOCOL`; everything else from the standard `OTEL_*` env. Shutdown is bounded (`SHUTDOWN_TIMEOUT_S`) so a dead collector can't hold up a restart. Logs: the OTLP handler (from `opentelemetry-instrumentation-logging`) goes on root and, while they don't propagate, on `uvicorn` / `uvicorn.access` (re-attached at lifespan startup, after uvicorn's logging config); OpenTelemetry's own records never go to OTLP, and on stdout each exporter's warnings are rate-limited to one per 10 min |
 | `src/sme_chatbot/telemetry/recorder.py` | What `stream_chat` (per LLM call and tool call, through `_TurnTimer`) and `api/main.py` (per request, with its outcome) report for metrics. `NullRecorder` (default, imports nothing) or `OtelRecorder` (only with `OTEL_METRICS_ENABLED`). Builds every label, checked against `names.py`'s allowlist; a model-invented tool name becomes `unknown`; a recording failure is logged once and never fails a chat |
 | `src/sme_chatbot/telemetry/names.py` | Every exported metric name, unit, bucket layout and attribute key (issue #22), with the pinned GenAI semconv version in `SEMCONV_GENAI_VERSION`. Pure data, no OTel import. Names are fixed (`gen_ai.*`, `sme_chatbot.*`); a semconv bump means re-checking each entry against the new tag |
-| `alloy/client.alloy` | Grafana Alloy config for the opt-in `alloy` compose service (profile `observability`): ships this stack's container logs to the shared Loki at `LOKI_URL` under `job="chatbot"`. See `docs/procedures/docker-deployment.md` "Shipping logs to Loki" |
+| `alloy/client.alloy` | Grafana Alloy config for the opt-in `alloy` compose service (profile `observability`): ships this stack's container logs to the shared Loki at `LOKI_URL` under `job="chatbot"`, and receives chatbot-api's OTLP on `alloy:4317`/`4318` (metrics forwarded to `METRICS_OTLP_URL`, logs to the same Loki). See `docs/procedures/docker-deployment.md` "Shipping logs to Loki" and "Exporting metrics and logs over OTLP". Validate after edits: `docker run --rm -v "$PWD/alloy:/etc/alloy:ro" grafana/alloy:v1.20.1 validate /etc/alloy` |
 | `db/schema.sql` | Normalized schema: `dim_*` lookup tables → `machine`, `"order"`, `container_sample`, `cap_sample` |
 | `db/etl.py` | ETL pipeline (5 phases): Excel headers → dim tables → core tables, with `_get_or_insert` for dedup |
 | `db/init_db.py` | One-shot DB initialization from schema.sql |
