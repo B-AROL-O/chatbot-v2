@@ -286,20 +286,68 @@ def _unit_at(folded: str, pos: int) -> tuple[str | None, int]:
     return _UNIT_ALIASES[unit_match.group("unit")], unit_match.end()
 
 
+# A dashed run of exactly two numbers, `15-40` or `0,5-1,2`: a range or a code.
+_DASHED_PAIR_RE = re.compile(r"([0-9][0-9.,]*)-([0-9][0-9.,]*)\Z")
+# Dashes that `fold()` turns into `-`; in the original text they mean a range.
+_TYPOGRAPHIC_DASHES = frozenset("–—−")
+# A word that opens a range: `da 15-40`, `tra 0,5-1,2 bar`, `between 1-2`.
+_RANGE_WORD_RE = re.compile(r"(?:^|[^a-z])(?:da|tra|fra|from|between)\s+\Z")
+
+
+def _range_ends(text: str, folded: str, match: re.Match) -> list[tuple[str, str]] | None:
+    """The two ends of a dashed range in an answer, or ``None`` when the run is not one.
+
+    `15-40` is read as a range of two numbers only when both ends are values
+    and at least one of these says "range" rather than "code":
+
+    - the original text has a typographic dash there (en dash, em dash or
+      minus sign: `15–40 °C`); a part number is typed with a hyphen;
+    - a unit follows the second number (`1-2 mm`, `0,5-1,2 bar`);
+    - a range word comes before the first (`da`, `tra`, `fra`, `from`, `between`).
+
+    Otherwise the run stays a code, as before: `12-345` yields nothing. Codes
+    glued to letters (`TC-200`, `A2-70`) never get here, the token pattern
+    already rejects them.
+    """
+    pair = _DASHED_PAIR_RE.match(match.group("tok"))
+    if pair is None:
+        return None
+    first, second = (_canonical_numbers(part, strict=False) for part in pair.groups())
+    if not first or not second:
+        return None
+    dash = match.start("tok") + pair.end(1)
+    looks_like_range = (
+        text[dash] in _TYPOGRAPHIC_DASHES
+        or _unit_at(folded, match.end())[0] is not None
+        or _RANGE_WORD_RE.search(folded, 0, match.start()) is not None
+    )
+    if not looks_like_range:
+        return None
+    return [(value, "first") for value in first] + [(value, "second") for value in second]
+
+
 def find_numbers(text: str) -> list[NumberToken]:
     """Every standalone number in *text*, with its adjacent unit.
 
     Chapter references and code-embedded digits are excluded by the same rules
     used on the answer key, so ``cap. 9.5`` in an answer is not a value.
+
+    A range written with a dash and no spaces (`15–40 °C`) yields both ends,
+    the unit on the second, exactly like `15 - 40 °C`; see :func:`_range_ends`
+    for how a range is told from a numeric code. Answers only: the answer key
+    still reads `15-40` as no value, so no anchor is ever invented from one.
     """
     folded = fold(text)
     out: list[NumberToken] = []
     for match in _NUMBER_TOKEN_RE.finditer(folded):
-        readings = _canonical_numbers(match.group("tok"), strict=False)
-        if not readings:
-            continue
         unit, _ = _unit_at(folded, match.end())
-        out.extend(NumberToken(value=value, unit=unit) for value in readings)
+        readings = _canonical_numbers(match.group("tok"), strict=False)
+        if readings:
+            out.extend(NumberToken(value=value, unit=unit) for value in readings)
+            continue
+        ends = _range_ends(text, folded, match)
+        if ends:
+            out.extend(NumberToken(value=value, unit=unit if end == "second" else None) for value, end in ends)
     return out
 
 

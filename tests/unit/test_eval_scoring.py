@@ -169,6 +169,44 @@ def test_find_numbers_reads_units_next_to_the_number():
     assert [(t.value, t.unit) for t in find_numbers("47 Nm e 8 ore")] == [("47", "nm"), ("8", "h")]
 
 
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ("Temperatura: **15–40 °C**", [("15", None), ("40", "°c")]),  # en dash
+        ("15-40 °C", [("15", None), ("40", "°c")]),  # hyphen, but a unit follows
+        ("1–2 mm", [("1", None), ("2", "mm")]),
+        ("tra 0,5-1,2 bar", [("0.5", None), ("1.2", "bar")]),
+        ("15—40 °C", [("15", None), ("40", "°c")]),  # em dash
+        ("15−40 °C", [("15", None), ("40", "°c")]),  # minus sign
+        ("da 15-40", [("15", None), ("40", None)]),  # range word, no unit
+        # The spaced form, which always worked, gives the same result.
+        ("15 - 40 °C", [("15", None), ("40", "°c")]),
+    ],
+)
+def test_a_dashed_range_in_an_answer_yields_both_ends(answer, expected):
+    """chatbot-core#13: `15–40 °C` used to yield no number, so both ends were missed."""
+    assert [(t.value, t.unit) for t in find_numbers(answer)] == expected
+
+
+@pytest.mark.parametrize("answer", ["codice 12-345", "TC-200", "A2-70", "2006/42", "90001_manual", "rif. 4-2-1 mm"])
+def test_codes_still_yield_no_number(answer):
+    """A hyphen with no unit after it and no range word before it stays a code."""
+    assert find_numbers(answer) == []
+
+
+def test_a_dashed_range_in_the_answer_key_still_makes_no_anchor():
+    """Answers only: reading a key's `15-40` as values could invent an anchor."""
+    assert extract_value_anchors("Temperatura 15-40 °C") == []
+
+
+def test_an_answer_writing_a_range_with_a_dash_matches_the_anchor_of_its_lower_end():
+    """The real case: the key says `15÷40 °C`, the answer `15–40 °C`; it was scored P."""
+    anchors = {a.value: a for a in extract_value_anchors("Temperatura ambiente: 15÷40 °C")}
+    answer = "Temperatura ambiente: **15–40 °C**"
+    assert anchor_matches(anchors["15"], answer) is not None
+    assert anchor_matches(anchors["40"], answer) is not None
+
+
 def test_an_answer_may_write_an_italian_decimal_in_english_notation():
     """`0.37` in an answer must still satisfy the key's `0,37` (plan WP4).
 
