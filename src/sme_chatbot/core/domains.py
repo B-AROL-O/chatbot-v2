@@ -174,7 +174,7 @@ def documents_domain_for(
     is stated in the system prompt, so the model neither re-asks for it nor
     searches other machines' manuals.
     """
-    serial = resolve_serial(message, history)
+    serial = resolve_serial(message, history, identity.permitted_serials)
     base = DOMAINS[config.DOCUMENTS_DOMAIN_KEY]
     prompt = base.system_prompt
     if serial:

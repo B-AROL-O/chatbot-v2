@@ -56,6 +56,13 @@ def build_where(
       empty — means "access to nothing": rendered as
       ``{"document_id": {"$in": ["__none__"]}}``, a filter that matches no
       real chunk (real ``document_id`` values are DocumentService UUIDs).
+    - ``identity.permitted_serials`` (``None`` = no machine restriction)
+      becomes ``{"serial": {"$in": [...]}}``, each value lowercased and
+      otherwise left exactly as sent: no trimming, no prefix or leading-zero
+      rules, so two machines can never be merged into one. A ``serial`` kwarg
+      only narrows it: one permitted serial gives a plain equality clause, one
+      outside the list (or an empty list) gives ``{"serial": {"$in":
+      ["__none__"]}}``, which matches nothing.
     - ``identity.scopes`` becomes one equality clause per key
       (e.g. ``{"serial": "91123"}``).
     - Explicit ``category``/``serial``/``customer``/``language`` kwargs each
@@ -97,7 +104,16 @@ def build_where(
 
     if category is not None:
         clauses.append({"category": category.lower()})
-    if serial is not None:
+    permitted_serials = identity.permitted_serials
+    if permitted_serials is not None:
+        allowed = sorted({value.lower() for value in permitted_serials})
+        if serial is not None:
+            allowed = [serial.lower()] if serial.lower() in allowed else []
+        if len(allowed) == 1:
+            clauses.append({"serial": allowed[0]})
+        else:
+            clauses.append({"serial": {"$in": allowed or [_NO_MATCH_SENTINEL]}})
+    elif serial is not None:
         clauses.append({"serial": serial.lower()})
     if customer is not None:
         clauses.append({"customer": customer.lower()})

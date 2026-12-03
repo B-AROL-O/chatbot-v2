@@ -18,6 +18,18 @@ class ChatMessage(BaseModel):
     content: str
 
 
+class ChatScope(BaseModel):
+    """What the caller may see, set by the trusted client that calls the backend.
+
+    ``machines`` are the serial numbers of the machines the end user may see.
+    Retrieval in the ``documents`` domain keeps only chunks whose ``serial``
+    tag equals one of them, ignoring case and nothing else; an empty list
+    matches no document. Additive to the §4.1 shape.
+    """
+
+    machines: list[str]
+
+
 class ChatRequest(BaseModel):
     """``POST /chat/message`` request body."""
 
@@ -25,6 +37,7 @@ class ChatRequest(BaseModel):
     message: str
     history: list[ChatMessage] = Field(default_factory=list)
     stream: bool = True
+    scope: ChatScope | None = None
 
 
 class Citation(BaseModel):

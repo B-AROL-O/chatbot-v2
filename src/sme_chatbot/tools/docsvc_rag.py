@@ -515,19 +515,28 @@ def _is_known_serial(serial: str) -> bool:
         return False
 
 
-def resolve_serial(message: str, history: list[dict] | None = None) -> str | None:
+def resolve_serial(
+    message: str, history: list[dict] | None = None, permitted_serials: list[str] | None = None
+) -> str | None:
     """The one matricola the conversation is about, or ``None``.
 
     Looks at the current message first, then earlier user turns (latest
     first). A candidate counts only if the library has documents tagged with
     it, so "20000 ore" style quantities that slip past the regex are dropped.
     Two different known serials in the same message is ambiguous: ``None``.
+    With ``permitted_serials`` (the request's scope), a candidate outside it
+    is ignored before the library is asked, so the answer never reveals
+    whether another machine has documents.
     """
+    allowed = None if permitted_serials is None else {s.lower() for s in permitted_serials}
     turns = [message] + [
         m.get("content") or "" for m in reversed(history or []) if m.get("role") == "user"
     ]
     for turn in turns:
-        known = [s for s in detect_serials(turn)[:_MAX_SERIAL_LOOKUPS] if _is_known_serial(s)]
+        candidates = detect_serials(turn)
+        if allowed is not None:
+            candidates = [s for s in candidates if s.lower() in allowed]
+        known = [s for s in candidates[:_MAX_SERIAL_LOOKUPS] if _is_known_serial(s)]
         if len(known) == 1:
             return known[0]
         if len(known) > 1:

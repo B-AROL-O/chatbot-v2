@@ -21,7 +21,9 @@ Controlled by `AUTH_MODE` (see `.env.example`):
 | `jwt` | Requires `Authorization: Bearer <token>`, validated against Entra ID (JWKS fetched lazily and cached for 1h). A validated token currently still yields an unrestricted identity — claim→scope mapping is a stub (see `api/auth.py`). |
 
 Handlers and tools never see the raw header/token — only the resolved
-`RequestIdentity` (`user_id`, `permitted_document_ids`, `scopes`).
+`RequestIdentity` (`user_id`, `permitted_document_ids`, `scopes`,
+`permitted_serials`). `permitted_serials` comes from the request body's
+`scope`, not from a header; see [Request scope](#request-scope) below.
 
 ## `GET /health`
 
@@ -62,6 +64,7 @@ etc.) are never included.
   "pre_search_results": null,
   "tool_concurrency": 4,
   "auth_mode": "dev",
+  "require_scope": false,
   "domains": ["documents", "sample_cdo", "sample_manuals"]
 }
 ```
@@ -83,7 +86,8 @@ Request body:
     {"role": "user", "content": "..."},
     {"role": "assistant", "content": "..."}
   ],
-  "stream": true
+  "stream": true,
+  "scope": {"machines": ["91123", "M04242"]}
 }
 ```
 
@@ -93,6 +97,36 @@ Request body:
 | `message` | yes | The user's latest turn. |
 | `history` | no (default `[]`) | Prior turns, `role` restricted to `user`/`assistant`. |
 | `stream` | no (default `true`) | See below. |
+| `scope` | no (default none) | What the end user may see: `{"machines": [serial, ...]}`. See [Request scope](#request-scope). A missing `machines`, or one that is not a list of strings → `422`. |
+
+### Request scope
+
+`scope.machines` lists the serial numbers of the machines the end user may
+see. The client that calls the backend for that user sets it; the user must
+not be able to.
+
+In the documents domain, every search and every `read_pages` call keeps only
+chunks whose `serial` tag equals one of these values:
+
+- **Case-insensitive, nothing else.** No trimming, no prefixes, no leading
+  zeros, so two different machines are never merged into one. A machine whose
+  serial matches no tag gets no documents.
+- **Narrowing only.** A `serial` the model passes to a tool, or one the
+  conversation names, must be in the list; any other serial returns nothing.
+  A serial named in the conversation that is outside the list is ignored, and
+  the library is not asked about it.
+- **Empty list.** `"machines": []` matches no document.
+
+Without `scope`, `REQUIRE_SCOPE` decides:
+
+| `REQUIRE_SCOPE` | No `scope` in the request |
+| --------------- | ------------------------- |
+| `false` (default) | No machine restriction: the whole library, as before `scope` existed. |
+| `true` | Treated as `"machines": []`: no documents. |
+
+The other domains (`sample_cdo`, `sample_manuals`) ignore `scope`. The scope
+can only be trusted when the backend is reachable by trusted clients alone,
+so it belongs with `AUTH_MODE=jwt` in production.
 
 ### `stream: true` (default) — SSE
 

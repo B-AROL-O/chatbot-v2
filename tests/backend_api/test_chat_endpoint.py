@@ -291,6 +291,75 @@ def test_dev_mode_missing_x_user_id_header_yields_none(app_client, set_stream_ch
 
 
 # ---------------------------------------------------------------------------
+# Request scope: the machines the caller may see (REQUIRE_SCOPE fails closed)
+# ---------------------------------------------------------------------------
+
+
+def _post_capturing_identity(app_client, set_stream_chat, **body):
+    captured: dict = {}
+    set_stream_chat(_make_identity_capture(captured))
+    resp = app_client.post(
+        "/chat/message", json={"domain": "sample_manuals", "message": "hi", "stream": False, **body}
+    )
+    assert resp.status_code == 200
+    return captured["identity"]
+
+
+def test_scope_machines_reach_the_identity(app_client, set_stream_chat):
+    identity = _post_capturing_identity(app_client, set_stream_chat, scope={"machines": ["91123", "M04242"]})
+    assert identity.permitted_serials == ["91123", "M04242"]
+
+
+def test_no_scope_leaves_the_identity_unrestricted_by_default(app_client, set_stream_chat):
+    assert _post_capturing_identity(app_client, set_stream_chat).permitted_serials is None
+
+
+def test_no_scope_with_require_scope_sees_no_machine(app_client, set_stream_chat, monkeypatch):
+    monkeypatch.setattr(config, "REQUIRE_SCOPE", True)
+    assert _post_capturing_identity(app_client, set_stream_chat).permitted_serials == []
+    assert _post_capturing_identity(app_client, set_stream_chat, scope=None).permitted_serials == []
+
+
+def test_require_scope_honours_a_scope_that_is_sent(app_client, set_stream_chat, monkeypatch):
+    monkeypatch.setattr(config, "REQUIRE_SCOPE", True)
+    identity = _post_capturing_identity(app_client, set_stream_chat, scope={"machines": ["91123"]})
+    assert identity.permitted_serials == ["91123"]
+
+
+def test_an_empty_machine_list_is_kept_empty(app_client, set_stream_chat):
+    assert _post_capturing_identity(app_client, set_stream_chat, scope={"machines": []}).permitted_serials == []
+
+
+@pytest.mark.parametrize("scope", [{}, {"machines": "91123"}, {"machines": [None]}, ["91123"]])
+def test_a_malformed_scope_returns_422(app_client, scope):
+    resp = app_client.post("/chat/message", json={"domain": "sample_manuals", "message": "hi", "scope": scope})
+    assert resp.status_code == 422
+
+
+def test_the_documents_domain_is_built_with_the_scoped_identity(app_client, set_stream_chat, monkeypatch):
+    seen: dict = {}
+
+    def _fake_domain_for(identity, message, history):
+        seen["identity"] = identity
+        return main_mod.DOMAINS["sample_manuals"]
+
+    monkeypatch.setattr(main_mod, "documents_domain_for", _fake_domain_for)
+    set_stream_chat(_fake_full_turn)
+    resp = app_client.post(
+        "/chat/message",
+        json={"domain": "documents", "message": "hi", "stream": False, "scope": {"machines": ["91123"]}},
+    )
+    assert resp.status_code == 200
+    assert seen["identity"].permitted_serials == ["91123"]
+
+
+def test_config_reports_require_scope(app_client, monkeypatch):
+    assert app_client.get("/config").json()["require_scope"] is False
+    monkeypatch.setattr(config, "REQUIRE_SCOPE", True)
+    assert app_client.get("/config").json()["require_scope"] is True
+
+
+# ---------------------------------------------------------------------------
 # jwt-mode 401 (no token) — must not perform a JWKS network fetch
 # ---------------------------------------------------------------------------
 

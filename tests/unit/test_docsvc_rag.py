@@ -456,6 +456,30 @@ def test_lexical_path_never_returns_a_chunk_outside_identity(docsvc_rag_module, 
     assert all(r["document_id"] == "m" for r in res["results"])
 
 
+def test_permitted_serials_keep_other_machines_out_of_both_retrieval_paths(docsvc_rag_module, monkeypatch):
+    """The scope's machine list filters the dense query and the lexical re-fetch alike,
+    and the model's own serial argument can narrow it but never widen it."""
+    other = ("o::v1::p18::c0", "4.3 DATI TECNICI PRODUZIONE NOMINALE altra macchina", _manual_meta(
+        "o", 18, serial="m04242", filename="M04242_manual_IT.pdf"
+    ))
+    chunks = _MANUAL_CHUNKS + [other]
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=chunks)
+    _build_lexical(docsvc_rag_module, chunks)
+    search = docsvc_rag_module.search_documents
+
+    mine = RequestIdentity(permitted_serials=["90001"])
+    res = search("produzione nominale", n_results=20, identity=mine)
+    assert res["results"]
+    assert {r["document_id"] for r in res["results"]} == {"m"}
+    assert search("produzione nominale", n_results=20, identity=mine, serial="M04242")["results"] == []
+
+    theirs = RequestIdentity(permitted_serials=["M04242"])
+    assert {r["document_id"] for r in search("produzione nominale", n_results=20, identity=theirs)["results"]} == {"o"}
+
+    nothing = RequestIdentity(permitted_serials=[])
+    assert search("produzione nominale", n_results=20, identity=nothing)["results"] == []
+
+
 def test_dense_mode_ignores_the_lexical_index(docsvc_rag_module, monkeypatch):
     _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_MANUAL_CHUNKS)
     _build_lexical(docsvc_rag_module, _MANUAL_CHUNKS)
@@ -495,6 +519,13 @@ def test_read_pages_respects_identity(docsvc_rag_module, monkeypatch):
         "90001_manual_IT.pdf", [18], identity=RequestIdentity(permitted_document_ids=["other"])
     )
     assert res["results"] == []
+
+
+def test_read_pages_respects_permitted_serials(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_MANUAL_CHUNKS)
+    read = docsvc_rag_module.read_pages
+    assert read("90001_manual_IT.pdf", [18], identity=RequestIdentity(permitted_serials=["91123"]))["results"] == []
+    assert read("90001_manual_IT.pdf", [18], identity=RequestIdentity(permitted_serials=["90001"]))["results"]
 
 
 def test_read_pages_caps_the_number_of_pages(docsvc_rag_module, monkeypatch):
@@ -579,6 +610,22 @@ def test_resolve_serial_drops_alphanumeric_candidates_the_library_does_not_know(
 
     assert docsvc_rag_module.resolve_serial("la M99999 o la 604A?") is None
     assert docsvc_rag_module.resolve_serial("la 123B e la M99999") == "123B"
+
+
+def test_resolve_serial_ignores_serials_outside_the_scope_without_asking_the_library(
+    docsvc_rag_module, monkeypatch
+):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_serial_chunks("123b", "m0012345"))
+    looked_up = []
+    known = docsvc_rag_module._is_known_serial
+    monkeypatch.setattr(docsvc_rag_module, "_is_known_serial", lambda s: looked_up.append(s) or known(s))
+
+    resolve = docsvc_rag_module.resolve_serial
+    assert resolve("Qual è il livello sonoro della M0012345?", permitted_serials=["123b"]) is None
+    assert looked_up == []
+    assert resolve("confronta la 123B con la M0012345", permitted_serials=["123B"]) == "123B"
+    assert resolve("la 123B", permitted_serials=[]) is None
+    assert resolve("la 123B", permitted_serials=None) == "123B"
 
 
 def test_two_known_serials_in_one_message_are_still_ambiguous(docsvc_rag_module, monkeypatch):

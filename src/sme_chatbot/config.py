@@ -111,6 +111,10 @@ CHAT_TOOL_CONCURRENCY = _get_positive_int("CHAT_TOOL_CONCURRENCY", DEFAULT_TOOL_
 AUTH_MODE = os.environ.get("AUTH_MODE", "dev")
 JWT_TENANT_ID = os.environ.get("JWT_TENANT_ID", "")
 JWT_AUDIENCE = os.environ.get("JWT_AUDIENCE", "")
+# A chat request without a `scope` sees no documents (documents domain) when true. Off by
+# default, so clients that send no scope (the Gradio frontend, the eval runner) keep
+# searching the whole library; turn it on where a trusted client always sends one.
+REQUIRE_SCOPE = _get_bool("REQUIRE_SCOPE", "false")
 
 # --- ChromaDB collections --------------------------------------------------
 
