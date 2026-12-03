@@ -641,7 +641,8 @@ def stream_chat(
     ``recorder``: receives every finished (or failed) LLM call and tool call, for metrics
     (``telemetry/recorder.py``). ``None`` records nothing.
     """
-    logger.info(
+    # DEBUG: the user's message is conversation content, kept out of shipped logs (#22, #26).
+    logger.debug(
         "stream_chat: domain=%s user=%s message=%r (history length: %d)",
         domain.key,
         identity.user_id,
@@ -778,7 +779,7 @@ def stream_chat(
                         yield _no_answer_error(max_tokens)
                         return
                     visible_accum += retry_text
-                logger.info("Assistant response: %r", visible_accum)
+                logger.debug("Assistant response: %r", visible_accum)  # content: DEBUG, as above
                 yield DoneEvent(
                     content=visible_accum,
                     citations=all_citations,

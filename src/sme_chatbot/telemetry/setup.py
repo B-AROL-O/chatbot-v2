@@ -21,11 +21,13 @@ from __future__ import annotations
 import atexit
 import logging
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 
 from opentelemetry import _logs as otel_logs
 from opentelemetry import metrics as otel_metrics
+from opentelemetry.instrumentation.logging.handler import LoggingHandler
 from opentelemetry.sdk._logs import LoggerProvider
 from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
 from opentelemetry.sdk.metrics import MeterProvider
@@ -63,6 +65,9 @@ class Telemetry:
         if self._shut_down:
             return True
         self._shut_down = True
+        if self.logger_provider is not None:
+            # Records logged from here on (shutdown's own included) go to stdout only.
+            detach_log_handler(self.logger_provider)
         providers = [p for p in (self.meter_provider, self.logger_provider) if p is not None]
 
         def _shutdown() -> None:
@@ -83,6 +88,102 @@ class Telemetry:
 
 _lock = threading.Lock()
 _telemetry: Telemetry | None = None
+# The OTLP logging handler of each logger provider (one in production).
+_log_handlers: dict[LoggerProvider, LoggingHandler] = {}
+
+# --- Logs ---------------------------------------------------------------------------
+
+#: Loggers that may get the OTLP handler. Root always does. uvicorn's own config stops
+#: ``uvicorn`` and ``uvicorn.access`` from propagating to root (``uvicorn.error`` goes to
+#: ``uvicorn``), so each of those gets the handler too, but only while it doesn't
+#: propagate: otherwise root already receives its records, and they'd be exported twice.
+LOG_HANDLER_LOGGERS = ("", "uvicorn", "uvicorn.access")
+
+#: A failing exporter warns on every retry; after the first warning from a logger, the
+#: next one is let through only this many seconds later.
+OTEL_ERROR_LOG_INTERVAL_S = 600.0
+
+
+class _DropOtelRecords(logging.Filter):
+    """Keeps OpenTelemetry's own records out of the OTLP handler.
+
+    An exporter that fails logs a warning, on its own thread; exported, that warning
+    would fail to export in turn, and so on. (The handler's own recursion guard only
+    covers records logged while it is emitting, on the same thread.)
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not record.name.startswith("opentelemetry")
+
+
+class _RateLimitOtelErrors(logging.Filter):
+    """Lets one OpenTelemetry warning or error per logger through, then one per interval.
+
+    On the stdout handlers: a collector that is down for an hour would otherwise print a
+    warning for every retry of every export.
+    """
+
+    def __init__(self, interval_s: float = OTEL_ERROR_LOG_INTERVAL_S) -> None:
+        super().__init__()
+        self._interval_s = interval_s
+        self._last: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno < logging.WARNING or not record.name.startswith("opentelemetry"):
+            return True
+        now = time.monotonic()
+        with self._lock:
+            last = self._last.get(record.name)
+            if last is not None and now - last < self._interval_s:
+                return False
+            self._last[record.name] = now
+        return True
+
+
+_otel_error_filter = _RateLimitOtelErrors()
+
+
+def limit_otel_error_logs() -> None:
+    """Put the rate limit on every handler of the root logger (stdout), once."""
+    for handler in logging.getLogger().handlers:
+        if _otel_error_filter not in handler.filters and not isinstance(handler, LoggingHandler):
+            handler.addFilter(_otel_error_filter)
+
+
+def attach_log_handler(logger_provider: LoggerProvider) -> LoggingHandler:
+    """Send the records of :data:`LOG_HANDLER_LOGGERS` to ``logger_provider`` too.
+
+    The handlers already there (stdout) stay: OTLP is in addition. Idempotent, and meant to
+    be called again once uvicorn has configured its loggers, which drops their handlers and
+    sets whether they propagate.
+    """
+    handler = _log_handlers.get(logger_provider)
+    if handler is None:
+        handler = LoggingHandler(logger_provider=logger_provider)
+        handler.addFilter(_DropOtelRecords())
+        _log_handlers[logger_provider] = handler
+    for name in LOG_HANDLER_LOGGERS:
+        target = logging.getLogger(name)
+        wanted = target is logging.getLogger() or not target.propagate
+        if wanted and handler not in target.handlers:
+            target.addHandler(handler)
+        elif not wanted:
+            target.removeHandler(handler)
+    return handler
+
+
+def detach_log_handler(logger_provider: LoggerProvider) -> None:
+    handler = _log_handlers.pop(logger_provider, None)
+    if handler is not None:
+        for name in LOG_HANDLER_LOGGERS:
+            logging.getLogger(name).removeHandler(handler)
+
+
+def reattach_log_handler() -> None:
+    """At application startup: uvicorn's logging config ran after ``create_app``."""
+    if _telemetry is not None and _telemetry.logger_provider is not None:
+        attach_log_handler(_telemetry.logger_provider)
 
 
 def metric_exporter_class(protocol: str):
@@ -151,6 +252,9 @@ def setup_telemetry() -> Telemetry | None:
             logger_provider = LoggerProvider(resource=resource, shutdown_on_exit=False)
             logger_provider.add_log_record_processor(BatchLogRecordProcessor(exporter))
             otel_logs.set_logger_provider(logger_provider)
+            attach_log_handler(logger_provider)
+
+        limit_otel_error_logs()
 
         _telemetry = Telemetry(meter_provider, logger_provider)
         atexit.register(_telemetry.shutdown)

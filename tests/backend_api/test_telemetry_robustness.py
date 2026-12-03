@@ -54,7 +54,8 @@ _ENV = {
     "LANGFUSE_ENABLED": "false",
     "RETRIEVAL_WARMUP": "off",
     "LLM_BASE_URL": "http://fake-llm.invalid/v1",
-    "LOG_LEVEL": "WARNING",
+    # INFO: every chat logs a few records, so log export runs against the dead collector too.
+    "LOG_LEVEL": "INFO",
     "OTEL_METRICS_ENABLED": "false",
     "OTEL_LOGS_ENABLED": "false",
     "OTEL_EXPORTER_OTLP_PROTOCOL": "",

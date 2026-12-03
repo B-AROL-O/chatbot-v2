@@ -84,6 +84,11 @@ def _get_recorder() -> NullRecorder:
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     """Start the optional retrieval warm-up without blocking
     startup: ``/health`` must answer while the stores load."""
+    if config.OTEL_LOGS_ENABLED:
+        # uvicorn configured its own loggers after create_app, dropping the OTLP handler.
+        from sme_chatbot.telemetry.setup import reattach_log_handler
+
+        reattach_log_handler()
     if config.RETRIEVAL_WARMUP != "off":
         threading.Thread(
             target=warm_up, args=(config.RETRIEVAL_WARMUP,), name="retrieval-warmup", daemon=True
