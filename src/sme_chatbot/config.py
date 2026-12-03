@@ -15,6 +15,7 @@ so monkeypatching ``os.environ`` in tests before import still works via
 from __future__ import annotations
 
 import os
+import re
 
 from dotenv import load_dotenv
 
@@ -108,13 +109,35 @@ CHAT_TOOL_CONCURRENCY = _get_positive_int("CHAT_TOOL_CONCURRENCY", DEFAULT_TOOL_
 
 # --- Auth ----------------------------------------------------------------
 
-AUTH_MODE = os.environ.get("AUTH_MODE", "dev")
-JWT_TENANT_ID = os.environ.get("JWT_TENANT_ID", "")
-JWT_AUDIENCE = os.environ.get("JWT_AUDIENCE", "")
+# "dev" or "jwt", any case. Anything else stops startup: a typo must never fall back to dev
+# mode, which trusts the caller's X-User-Id.
+AUTH_MODE = _get_choice("AUTH_MODE", ("dev", "jwt"))
+JWT_TENANT_ID = os.environ.get("JWT_TENANT_ID", "").strip()
+JWT_AUDIENCE = os.environ.get("JWT_AUDIENCE", "").strip()
 # A chat request without a `scope` sees no documents (documents domain) when true. Off by
 # default, so clients that send no scope (the Gradio frontend, the eval runner) keep
 # searching the whole library; turn it on where a trusted client always sends one.
 REQUIRE_SCOPE = _get_bool("REQUIRE_SCOPE", "false")
+
+_GUID_RE = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
+_PLACEHOLDERS = {"", "changeme"}
+
+
+def _check_jwt_settings(auth_mode: str, tenant_id: str, audience: str) -> None:
+    """In jwt mode, refuse to start without a real tenant id and audience.
+
+    The tenant must be the directory's GUID: tokens name their issuer by it, so a
+    domain name would make every token fail the issuer check.
+    """
+    if auth_mode != "jwt":
+        return
+    if audience.lower() in _PLACEHOLDERS:
+        raise ValueError("AUTH_MODE=jwt needs JWT_AUDIENCE (the API's application id or id URI)")
+    if tenant_id.lower() in _PLACEHOLDERS or not _GUID_RE.match(tenant_id):
+        raise ValueError(f"AUTH_MODE=jwt needs JWT_TENANT_ID as the Entra tenant's GUID, got {tenant_id!r}")
+
+
+_check_jwt_settings(AUTH_MODE, JWT_TENANT_ID, JWT_AUDIENCE)
 
 # --- ChromaDB collections --------------------------------------------------
 

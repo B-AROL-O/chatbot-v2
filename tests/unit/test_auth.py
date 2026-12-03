@@ -1,0 +1,240 @@
+"""Auth hardening: ``AUTH_MODE`` parsing, jwt-mode settings, and token checks.
+
+Tokens are signed with a throwaway RSA key whose public half is served as the
+JWKS, so ``_validate_jwt`` runs exactly as in production minus the download.
+"""
+
+from __future__ import annotations
+
+import importlib
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi import HTTPException
+from jose import jwk, jwt
+
+from sme_chatbot import config
+from sme_chatbot.api import auth
+
+TENANT = "11111111-2222-3333-4444-555555555555"
+OTHER_TENANT = "99999999-8888-7777-6666-555555555555"
+AUDIENCE = "api://chatbot-test"
+
+
+def _key_pair(kid: str):
+    private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    private_pem = private.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    )
+    public_pem = private.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    public_jwk = {**jwk.construct(public_pem, "RS256").to_dict(), "kid": kid}
+    return private_pem, public_jwk
+
+
+_PRIVATE, _PUBLIC = _key_pair("k1")
+_PRIVATE_2, _PUBLIC_2 = _key_pair("k2")
+
+
+def _token(private=_PRIVATE, kid="k1", **overrides) -> str:
+    now = int(time.time())
+    claims = {
+        "iss": f"https://login.microsoftonline.com/{TENANT}/v2.0",
+        "tid": TENANT,
+        "aud": AUDIENCE,
+        "oid": "caller-oid",
+        "iat": now,
+        "nbf": now,
+        "exp": now + 600,
+        **overrides,
+    }
+    return jwt.encode(claims, private, algorithm="RS256", headers={"kid": kid})
+
+
+@pytest.fixture()
+def jwks(monkeypatch):
+    """jwt mode against a fake JWKS; returns the served keys, the fetch log and the clock."""
+    state = SimpleNamespace(keys=[_PUBLIC], fetches=0, now=1000.0)
+
+    def _fetch():
+        state.fetches += 1
+        return {"keys": list(state.keys)}
+
+    monkeypatch.setattr(config, "AUTH_MODE", "jwt")
+    monkeypatch.setattr(config, "JWT_TENANT_ID", TENANT)
+    monkeypatch.setattr(config, "JWT_AUDIENCE", AUDIENCE)
+    monkeypatch.setattr(auth, "_fetch_jwks", _fetch)
+    monkeypatch.setattr(auth, "time", SimpleNamespace(monotonic=lambda: state.now))
+    monkeypatch.setattr(auth, "_jwks_cache", None)
+    monkeypatch.setattr(auth, "_jwks_cache_time", 0.0)
+    return state
+
+
+def _identity(token: str):
+    return auth.get_identity(authorization=f"Bearer {token}", x_user_id=None)
+
+
+def _rejected(token: str) -> str:
+    with pytest.raises(HTTPException) as exc:
+        _identity(token)
+    assert exc.value.status_code == 401
+    return exc.value.detail
+
+
+# ---------------------------------------------------------------------------
+# AUTH_MODE and jwt-mode settings: fail at startup, never fall back to dev
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("jwt", "jwt"), ("JWT", "jwt"), (" jwt ", "jwt"), ("Dev", "dev"), ("", "dev")])
+def test_auth_mode_is_normalised(monkeypatch, raw, expected):
+    monkeypatch.setenv("AUTH_MODE", raw)
+    assert config._get_choice("AUTH_MODE", ("dev", "jwt")) == expected
+
+
+@pytest.mark.parametrize("raw", ["jtw", "jwt-mode", "none", "off"])
+def test_an_unknown_auth_mode_stops_startup(monkeypatch, raw):
+    monkeypatch.setenv("AUTH_MODE", raw)
+    with pytest.raises(ValueError, match="AUTH_MODE"):
+        config._get_choice("AUTH_MODE", ("dev", "jwt"))
+
+
+def test_the_backend_refuses_to_start_with_a_mistyped_auth_mode(monkeypatch):
+    """Before: any value but "jwt" silently ran dev mode, which trusts X-User-Id."""
+    monkeypatch.setenv("AUTH_MODE", "JWT_")
+    try:
+        with pytest.raises(ValueError, match="AUTH_MODE"):
+            importlib.reload(config)
+    finally:
+        monkeypatch.undo()
+        importlib.reload(config)
+
+
+@pytest.mark.parametrize(
+    ("tenant", "audience"),
+    [
+        ("", AUDIENCE),
+        ("changeme", AUDIENCE),
+        ("contoso.onmicrosoft.com", AUDIENCE),
+        (TENANT, ""),
+        (TENANT, "changeme"),
+        (TENANT, "CHANGEME"),
+    ],
+)
+def test_jwt_mode_without_real_settings_stops_startup(tenant, audience):
+    with pytest.raises(ValueError, match="AUTH_MODE=jwt"):
+        config._check_jwt_settings("jwt", tenant, audience)
+
+
+def test_jwt_settings_are_accepted_when_real_and_ignored_in_dev_mode():
+    config._check_jwt_settings("jwt", TENANT, AUDIENCE)
+    config._check_jwt_settings("jwt", TENANT.upper(), AUDIENCE)
+    config._check_jwt_settings("dev", "", "changeme")
+
+
+def test_dev_mode_warns_at_startup(monkeypatch, caplog):
+    from fastapi.testclient import TestClient
+
+    from sme_chatbot.api import main
+
+    monkeypatch.setattr(config, "AUTH_MODE", "dev")
+    monkeypatch.setattr(config, "RETRIEVAL_WARMUP", "off")
+    with caplog.at_level("WARNING", logger="sme_chatbot.api.main"), TestClient(main.create_app()):
+        pass
+    assert any("AUTH_MODE=dev" in r.getMessage() for r in caplog.records)
+
+
+# ---------------------------------------------------------------------------
+# Token checks: issuer, tenant, audience
+# ---------------------------------------------------------------------------
+
+
+def test_a_v2_token_of_the_tenant_is_accepted(jwks):
+    assert _identity(_token()).user_id == "caller-oid"
+
+
+def test_a_v1_token_of_the_tenant_is_accepted(jwks):
+    assert _identity(_token(iss=f"https://sts.windows.net/{TENANT}/")).user_id == "caller-oid"
+
+
+def test_a_token_of_another_tenant_is_rejected(jwks):
+    """Entra signing keys are shared across tenants: the signature alone proves nothing."""
+    _rejected(_token(iss=f"https://login.microsoftonline.com/{OTHER_TENANT}/v2.0", tid=OTHER_TENANT))
+
+
+def test_a_token_whose_tid_disagrees_with_its_issuer_is_rejected(jwks):
+    assert "tenant" in _rejected(_token(tid=OTHER_TENANT))
+
+
+def test_a_token_without_an_issuer_is_rejected(jwks):
+    _rejected(_token(iss=None))
+
+
+def test_a_token_for_another_audience_is_rejected(jwks):
+    _rejected(_token(aud="api://someone-else"))
+
+
+def test_a_token_signed_by_a_key_not_in_the_jwks_is_rejected(jwks):
+    _rejected(_token(private=_PRIVATE_2, kid="k1"))
+
+
+# ---------------------------------------------------------------------------
+# Unknown kid: at most one forced key download per minimum interval
+# ---------------------------------------------------------------------------
+
+
+def test_junk_kids_do_not_download_the_keys_on_every_request(jwks):
+    for i in range(20):
+        _rejected(_token(kid=f"junk-{i}"))
+    assert jwks.fetches == 1
+
+    jwks.now += auth._JWKS_MIN_REFRESH_SECONDS
+    for i in range(20):
+        _rejected(_token(kid=f"junk-again-{i}"))
+    assert jwks.fetches == 2
+
+
+def test_a_rotated_key_is_picked_up_once_the_interval_has_passed(jwks):
+    _identity(_token())
+    jwks.keys = [_PUBLIC, _PUBLIC_2]
+    rotated = _token(private=_PRIVATE_2, kid="k2")
+
+    _rejected(rotated)
+    jwks.now += auth._JWKS_MIN_REFRESH_SECONDS
+    assert _identity(rotated).user_id == "caller-oid"
+    assert jwks.fetches == 2
+
+
+def test_the_cache_still_expires_after_its_ttl(jwks):
+    _identity(_token())
+    jwks.now += auth._JWKS_TTL_SECONDS + 1
+    _identity(_token())
+    assert jwks.fetches == 2
+
+
+def test_concurrent_first_requests_share_one_download(jwks, monkeypatch):
+    started = threading.Event()
+
+    def _slow_fetch():
+        started.set()
+        time.sleep(0.2)
+        jwks.fetches += 1
+        return {"keys": [_PUBLIC]}
+
+    monkeypatch.setattr(auth, "_fetch_jwks", _slow_fetch)
+    token = _token()
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(_identity(token).user_id)) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert started.is_set()
+    assert results == ["caller-oid"] * 8
+    assert jwks.fetches == 1

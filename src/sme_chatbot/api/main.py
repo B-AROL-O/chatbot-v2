@@ -97,6 +97,11 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
         from sme_chatbot.telemetry.setup import reattach_log_handler
 
         reattach_log_handler()
+    if config.AUTH_MODE == "dev":
+        logger.warning(
+            "AUTH_MODE=dev: requests are not authenticated and X-User-Id is trusted as sent. "
+            "Set AUTH_MODE=jwt wherever the backend is reachable by anyone but its own client."
+        )
     if config.RETRIEVAL_WARMUP != "off":
         threading.Thread(
             target=warm_up, args=(config.RETRIEVAL_WARMUP,), name="retrieval-warmup", daemon=True

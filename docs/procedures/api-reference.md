@@ -18,7 +18,29 @@ Controlled by `AUTH_MODE` (see `.env.example`):
 | Mode | Behavior |
 | ---- | -------- |
 | `dev` (default) | No `Authorization` required. Optional `X-User-Id` header sets the caller's `user_id`; identity is otherwise unrestricted. |
-| `jwt` | Requires `Authorization: Bearer <token>`, validated against Entra ID (JWKS fetched lazily and cached for 1h). A validated token currently still yields an unrestricted identity — claim→scope mapping is a stub (see `api/auth.py`). |
+| `jwt` | Requires `Authorization: Bearer <token>`, validated against Entra ID. A validated token currently still yields an unrestricted identity — claim→scope mapping is a stub (see `api/auth.py`). |
+
+`AUTH_MODE` is read in any case. Any value other than `dev` or `jwt` stops
+startup instead of falling back to `dev`. In `dev` mode the backend logs a
+warning at startup.
+
+In `jwt` mode, startup stops unless `JWT_AUDIENCE` is set and `JWT_TENANT_ID`
+is the tenant's GUID. A token is accepted only when all of these hold:
+
+- **Signature:** made by a key in the tenant's published signing keys (JWKS).
+- **Issuer:** the configured tenant, in either format:
+  `https://login.microsoftonline.com/<tenant>/v2.0` (v2.0 tokens) or
+  `https://sts.windows.net/<tenant>/` (v1.0 tokens, which an app
+  registration gets when it leaves `accessTokenAcceptedVersion` unset).
+- **`tid` claim:** the configured tenant. Entra signing keys are shared
+  across tenants, so the signature alone does not prove where a token came from.
+- **`aud` claim:** `JWT_AUDIENCE`.
+- **Expiry:** not expired.
+
+The signing keys are fetched on first use and cached for an hour. A token
+naming an unknown key (`kid`) triggers a fresh download at most once a
+minute, so the keys can rotate without letting junk tokens trigger a
+download on every request.
 
 Handlers and tools never see the raw header/token — only the resolved
 `RequestIdentity` (`user_id`, `permitted_document_ids`, `scopes`,

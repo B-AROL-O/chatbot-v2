@@ -5,8 +5,12 @@
 - ``jwt``: validates an ``Authorization: Bearer`` token against Entra ID via
   ``python-jose``, fetching the tenant's JWKS lazily (and caching it) rather
   than at import time, so importing this module never makes a network call
-  and dev-mode usage is never affected. Claim→scope mapping is a stub for
-  this phase: any validated token yields an unrestricted ``RequestIdentity``.
+  and dev-mode usage is never affected. A token must be signed by a key of
+  the configured tenant, name that tenant as its issuer (v1 or v2 format) and
+  in ``tid``, and carry ``JWT_AUDIENCE``. An unknown ``kid`` refreshes the
+  keys at most once per ``_JWKS_MIN_REFRESH_SECONDS``, so junk tokens cannot
+  turn every request into a key download. Claim→scope mapping is a stub:
+  any validated token yields an unrestricted ``RequestIdentity``.
 
 Handlers/tools never see headers or tokens directly — only the
 ``RequestIdentity`` returned here.
@@ -15,6 +19,7 @@ Handlers/tools never see headers or tokens directly — only the
 from __future__ import annotations
 
 import logging
+import threading
 import time
 
 import httpx
@@ -28,10 +33,14 @@ from sme_chatbot.core.events import RequestIdentity
 logger = logging.getLogger(__name__)
 
 _JWKS_TTL_SECONDS = 3600
+# The least time between two key downloads forced by an unknown ``kid``.
+_JWKS_MIN_REFRESH_SECONDS = 60
 
 # Lazy, process-wide JWKS cache. Populated on first ``jwt``-mode request.
+# The lock also makes concurrent requests share one download instead of each starting one.
 _jwks_cache: dict | None = None
 _jwks_cache_time: float = 0.0
+_jwks_lock = threading.Lock()
 
 
 def _jwks_url() -> str:
@@ -45,14 +54,29 @@ def _fetch_jwks() -> dict:
 
 
 def _get_jwks(force_refresh: bool = False) -> dict:
-    """Return the cached JWKS, fetching (or re-fetching) it lazily."""
+    """Return the cached JWKS, fetching it when missing or older than the TTL.
+
+    ``force_refresh`` (an unknown ``kid``: the keys may have rotated) fetches
+    again only if the last download is older than ``_JWKS_MIN_REFRESH_SECONDS``.
+    """
     global _jwks_cache, _jwks_cache_time
-    now = time.monotonic()
-    stale = _jwks_cache is None or (now - _jwks_cache_time) > _JWKS_TTL_SECONDS
-    if force_refresh or stale:
-        _jwks_cache = _fetch_jwks()
-        _jwks_cache_time = now
-    return _jwks_cache
+    with _jwks_lock:
+        age = time.monotonic() - _jwks_cache_time
+        stale = _jwks_cache is None or age > _JWKS_TTL_SECONDS
+        if stale or (force_refresh and age >= _JWKS_MIN_REFRESH_SECONDS):
+            _jwks_cache = _fetch_jwks()
+            _jwks_cache_time = time.monotonic()
+        return _jwks_cache
+
+
+def _issuers() -> tuple[str, str]:
+    """The configured tenant's issuers: v2.0 tokens, and v1.0 ones.
+
+    An API whose app registration leaves ``accessTokenAcceptedVersion`` unset
+    receives v1.0 access tokens, client-credentials ones included.
+    """
+    tenant = config.JWT_TENANT_ID.lower()
+    return (f"https://login.microsoftonline.com/{tenant}/v2.0", f"https://sts.windows.net/{tenant}/")
 
 
 def _find_key(jwks: dict, kid: str | None) -> dict | None:
@@ -95,12 +119,18 @@ def _validate_jwt(token: str) -> dict:
             key,
             algorithms=[key.get("alg", "RS256")],
             audience=config.JWT_AUDIENCE,
+            issuer=_issuers(),
         )
     except JOSEError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=f"Invalid token: {exc}",
         ) from exc
+    if str(claims.get("tid", "")).lower() != config.JWT_TENANT_ID.lower():
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid token: wrong tenant",
+        )
     return claims
 
 
