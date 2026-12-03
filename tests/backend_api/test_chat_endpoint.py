@@ -596,6 +596,17 @@ def test_tool_concurrency_reaches_stream_chat_only_when_not_the_default(app_clie
     assert app_client.get("/config").json()["tool_concurrency"] == 1
 
 
+def test_include_usage_reaches_stream_chat_only_with_metrics_on(app_client, set_stream_chat, monkeypatch):
+    seen: dict = {}
+    set_stream_chat(_capture_sampling(seen))
+    app_client.post("/chat/message", json={"domain": "sample_manuals", "message": "hi", "stream": False})
+    assert "include_usage" not in seen["sampling"]
+
+    monkeypatch.setattr(config, "OTEL_METRICS_ENABLED", True)
+    app_client.post("/chat/message", json={"domain": "sample_manuals", "message": "hi", "stream": False})
+    assert seen["sampling"] == {"include_usage": True}
+
+
 def test_pre_search_results_sets_n_results_on_the_pre_search_only(app_client, set_stream_chat, monkeypatch):
     # Fewer pre-search results shorten the first LLM call's prompt
     from dataclasses import replace

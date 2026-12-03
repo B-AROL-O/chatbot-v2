@@ -281,3 +281,45 @@ def test_tools_with_reasoning_rejection_names_the_config_fix():
     assert "LLM_API=responses" in events[0].message
     assert "LLM_API=chat_completions" in events[0].message
     assert "Error code" not in events[0].message
+
+
+# --- Token usage (issue #22 WP2) ------------------------------------------------------
+
+
+def completed_with_usage(input_tokens, output_tokens, model="gpt-6-luna-2026-10-01"):
+    usage = SimpleNamespace(input_tokens=input_tokens, output_tokens=output_tokens)
+    response = SimpleNamespace(incomplete_details=None, usage=usage, model=model)
+    return SimpleNamespace(type="response.completed", response=response)
+
+
+def test_usage_from_response_completed_reaches_done():
+    client = FakeResponsesClient([[text("Hello"), completed_with_usage(321, 45)]])
+
+    done = run(client)[-1]
+
+    call = done.usage["timings"]["llm_calls"][0]
+    assert (call["input_tokens"], call["output_tokens"]) == (321, 45)
+    assert call["response_model"] == "gpt-6-luna-2026-10-01"
+    assert (done.usage["input_tokens"], done.usage["output_tokens"]) == (321, 45)
+
+
+def test_usage_from_response_incomplete_is_recorded_too():
+    usage = SimpleNamespace(input_tokens=500, output_tokens=100)
+    details = SimpleNamespace(reason="max_output_tokens")
+    event = SimpleNamespace(
+        type="response.incomplete", response=SimpleNamespace(incomplete_details=details, usage=usage, model="m")
+    )
+    client = FakeResponsesClient([[text("Partial"), event]])
+
+    done = run(client)[-1]
+
+    assert done.usage["timings"]["llm_calls"][0]["finish"] == "length"
+    assert done.usage["output_tokens"] == 100
+
+
+def test_include_usage_is_not_forwarded_to_the_responses_api():
+    client = FakeResponsesClient([[text("Hello"), completed()]])
+
+    run(client, include_usage=True)
+
+    assert "stream_options" not in client.calls[0]

@@ -84,16 +84,23 @@ class _TurnTimer:
             self.ttft_ms = _ms(_now() - self._start)
 
     def record_llm_call(
-        self, round_num: int, started: float, first_chunk: float | None, finish: str
+        self, round_num: int, started: float, first_chunk: float | None, finish: str, meta: _CallMeta | None = None
     ) -> None:
-        self.llm_calls.append(
-            {
-                "round": round_num,
-                "first_chunk_ms": None if first_chunk is None else _ms(first_chunk - started),
-                "total_ms": _ms(_now() - started),
-                "finish": finish,
-            }
-        )
+        call = {
+            "round": round_num,
+            "first_chunk_ms": None if first_chunk is None else _ms(first_chunk - started),
+            "total_ms": _ms(_now() - started),
+            "finish": finish,
+        }
+        # Only what the server reported, so a call without usage keeps the old shape.
+        if meta is not None:
+            if meta.input_tokens is not None:
+                call["input_tokens"] = meta.input_tokens
+            if meta.output_tokens is not None:
+                call["output_tokens"] = meta.output_tokens
+            if meta.model:
+                call["response_model"] = meta.model
+        self.llm_calls.append(call)
 
     def record_tool(self, name: str, ms: int, ok: bool) -> None:
         self.tools.append({"name": name, "ms": ms, "ok": ok})
@@ -107,7 +114,7 @@ class _TurnTimer:
         self.tool_wall_ms += wall_ms
 
     def usage(self, rounds: int, round_limit_hit: bool = False) -> dict:
-        return {
+        usage: dict = {
             "rounds": rounds,
             # True when the turn ran out of tool rounds and its answer was forced;
             # ``rounds`` alone can't tell that from an answer given in the last allowed round.
@@ -124,6 +131,37 @@ class _TurnTimer:
                 "tools": self.tools,
             },
         }
+        # Turn totals over the calls that reported usage; absent when none did (a chat
+        # completions server is only asked for usage with include_usage).
+        for key in ("input_tokens", "output_tokens"):
+            reported = [c[key] for c in self.llm_calls if key in c]
+            if reported:
+                usage[key] = sum(reported)
+        return usage
+
+
+class _CallMeta:
+    """What one LLM call's stream says about itself: token usage and the serving model.
+
+    Fed every chunk, empty-``choices`` ones included: with ``include_usage`` chat completions
+    sends the usage on a last chunk that has no choices.
+    """
+
+    __slots__ = ("input_tokens", "output_tokens", "model")
+
+    def __init__(self) -> None:
+        self.input_tokens: int | None = None
+        self.output_tokens: int | None = None
+        self.model: str | None = None
+
+    def feed(self, chunk) -> None:
+        usage = getattr(chunk, "usage", None)
+        if usage is not None:
+            self.input_tokens = getattr(usage, "prompt_tokens", None)
+            self.output_tokens = getattr(usage, "completion_tokens", None)
+        model = getattr(chunk, "model", None)
+        if isinstance(model, str) and model:
+            self.model = model
 
 
 def _longest_partial_suffix(text: str, tag: str) -> int:
@@ -433,10 +471,12 @@ def _stream_final_call(
     visible = ""
     finish_reason = None
     flagged: list[str] = []
+    meta = _CallMeta()
     for chunk in open_stream(client, llm_api, model, messages, None, gen_params):
         if first_chunk is None:
             first_chunk = _now()
-        if not chunk.choices:  # Ollama empty-choices sentinel
+        meta.feed(chunk)
+        if not chunk.choices:  # Ollama empty-choices sentinel, or the include_usage chunk
             continue
         choice = chunk.choices[0]
         finish_reason = choice.finish_reason or finish_reason
@@ -449,7 +489,7 @@ def _stream_final_call(
                 yield TokenEvent(text=piece)
     if finish_reason == "content_filter":
         raise OutputFiltered(flagged)
-    timer.record_llm_call(round_num, started, first_chunk, "length" if finish_reason == "length" else label)
+    timer.record_llm_call(round_num, started, first_chunk, "length" if finish_reason == "length" else label, meta)
     return visible, finish_reason
 
 
@@ -527,6 +567,7 @@ def stream_chat(
     pre_search: bool = False,
     llm_api: str = CHAT_COMPLETIONS,
     tool_concurrency: int = DEFAULT_TOOL_CONCURRENCY,
+    include_usage: bool = False,
 ) -> Iterator[ChatEvent]:
     """Run one user turn against ``domain`` and yield ``ChatEvent``s.
 
@@ -548,6 +589,12 @@ def stream_chat(
     (``CHAT_TOOL_CONCURRENCY``); see ``_dispatch_round_concurrently``. ``1`` keeps the
     sequential loop exactly: each call's ``ToolCallEvent`` then its ``ToolResultEvent``, one
     call after another. A round with a single call always takes that path.
+
+    ``include_usage``: ask a chat-completions server to end each stream with its token usage
+    (``stream_options={"include_usage": true}``). Off by default, so the request stays as it
+    was for servers that don't accept the option. The Responses API reports usage anyway.
+    Reported usage lands in each ``usage["timings"]["llm_calls"]`` entry and, summed, in
+    ``usage["input_tokens"]`` / ``usage["output_tokens"]``.
     """
     logger.info(
         "stream_chat: domain=%s user=%s message=%r (history length: %d)",
@@ -568,6 +615,8 @@ def stream_chat(
         gen_params["max_tokens"] = max_tokens
     if reasoning_effort is not None:
         gen_params["reasoning_effort"] = reasoning_effort
+    if include_usage:
+        gen_params["stream_options"] = {"include_usage": True}
 
     messages: list[dict] = (
         [{"role": "system", "content": domain.system_prompt}]
@@ -617,11 +666,14 @@ def stream_chat(
             tool_calls_acc: dict[int, dict] = {}
             finish_reason = None
             flagged: list[str] = []
+            meta = _CallMeta()
 
             for chunk in stream:
                 if first_chunk_at is None:
                     first_chunk_at = _now()
-                if not chunk.choices:  # Ollama emits empty-choices sentinel chunks
+                meta.feed(chunk)
+                # Ollama emits empty-choices sentinel chunks; with include_usage the usage comes on one.
+                if not chunk.choices:
                     continue
                 slot_chunk = chunk.choices[0]
                 finish_reason = slot_chunk.finish_reason or finish_reason
@@ -665,7 +717,7 @@ def stream_chat(
                 )
             else:
                 finish = "stop"
-            timer.record_llm_call(round_num, call_started, first_chunk_at, finish)
+            timer.record_llm_call(round_num, call_started, first_chunk_at, finish, meta)
 
             if not wants_tools:
                 if finish == "length" and not visible_accum.strip():
