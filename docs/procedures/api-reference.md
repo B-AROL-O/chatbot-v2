@@ -20,12 +20,13 @@ Controlled by `AUTH_MODE` (see `.env.example`):
 | `dev` (default) | No `Authorization` required. Optional `X-User-Id` header sets the caller's `user_id`; identity is otherwise unrestricted. |
 | `jwt` | Requires `Authorization: Bearer <token>`, validated against Entra ID. A validated token currently still yields an unrestricted identity — claim→scope mapping is a stub (see `api/auth.py`). |
 
-`AUTH_MODE` is read in any case. Any value other than `dev` or `jwt` stops
-startup instead of falling back to `dev`. In `dev` mode the backend logs a
-warning at startup.
+`AUTH_MODE` is read in any case. When the API starts, any value other than
+`dev` or `jwt` stops it instead of falling back to `dev`; the other programs
+that read the same `.env` (ingestion, eval) are not affected. In `dev` mode the
+backend logs a warning at startup.
 
-In `jwt` mode, startup stops unless `JWT_AUDIENCE` is set and `JWT_TENANT_ID`
-is the tenant's GUID. A token is accepted only when all of these hold:
+In `jwt` mode, the API does not start unless `JWT_AUDIENCE` is set and
+`JWT_TENANT_ID` is the tenant's GUID. A token is accepted only when all of these hold:
 
 - **Signature:** made by a key in the tenant's published signing keys (JWKS).
 - **Issuer:** the configured tenant, in either format:
@@ -34,12 +35,18 @@ is the tenant's GUID. A token is accepted only when all of these hold:
   registration gets when it leaves `accessTokenAcceptedVersion` unset).
 - **`tid` claim:** the configured tenant. Entra signing keys are shared
   across tenants, so the signature alone does not prove where a token came from.
-- **`aud` claim:** `JWT_AUDIENCE`.
+- **`aud` claim:** one of the values in `JWT_AUDIENCE`, a comma-separated list.
+  A v1.0 token's `aud` is the resource the caller requested, either the API's
+  client-id GUID or its App ID URI (for example `api://chatbot`); list both
+  when callers differ.
 - **Expiry:** not expired.
 
 The signing keys are fetched on first use and cached for an hour. A token
 naming an unknown key (`kid`) triggers a fresh download at most once a
-minute, so the keys can rotate without letting junk tokens trigger a
+minute, and so does a failed download: while the key endpoint is down, requests
+share one attempt and fail fast instead of queuing behind each other. Until the
+minute has passed they reuse the keys already held, or fail with the last error
+if there are none. The keys can rotate without letting junk tokens trigger a
 download on every request.
 
 Handlers and tools never see the raw header/token — only the resolved

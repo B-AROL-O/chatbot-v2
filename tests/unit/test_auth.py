@@ -72,6 +72,9 @@ def jwks(monkeypatch):
     monkeypatch.setattr(auth, "time", SimpleNamespace(monotonic=lambda: state.now))
     monkeypatch.setattr(auth, "_jwks_cache", None)
     monkeypatch.setattr(auth, "_jwks_cache_time", 0.0)
+    monkeypatch.setattr(auth, "_jwks_attempt_time", None)
+    monkeypatch.setattr(auth, "_jwks_error", None)
+    monkeypatch.setattr(auth, "_jwks_inflight", None)
     return state
 
 
@@ -94,25 +97,45 @@ def _rejected(token: str) -> str:
 @pytest.mark.parametrize(("raw", "expected"), [("jwt", "jwt"), ("JWT", "jwt"), (" jwt ", "jwt"), ("Dev", "dev"), ("", "dev")])
 def test_auth_mode_is_normalised(monkeypatch, raw, expected):
     monkeypatch.setenv("AUTH_MODE", raw)
-    assert config._get_choice("AUTH_MODE", ("dev", "jwt")) == expected
-
-
-@pytest.mark.parametrize("raw", ["jtw", "jwt-mode", "none", "off"])
-def test_an_unknown_auth_mode_stops_startup(monkeypatch, raw):
-    monkeypatch.setenv("AUTH_MODE", raw)
-    with pytest.raises(ValueError, match="AUTH_MODE"):
-        config._get_choice("AUTH_MODE", ("dev", "jwt"))
-
-
-def test_the_backend_refuses_to_start_with_a_mistyped_auth_mode(monkeypatch):
-    """Before: any value but "jwt" silently ran dev mode, which trusts X-User-Id."""
-    monkeypatch.setenv("AUTH_MODE", "JWT_")
+    importlib.reload(config)
     try:
-        with pytest.raises(ValueError, match="AUTH_MODE"):
-            importlib.reload(config)
+        assert expected == config.AUTH_MODE
     finally:
         monkeypatch.undo()
         importlib.reload(config)
+
+
+@pytest.mark.parametrize("raw", ["jtw", "jwt-mode", "none", "off"])
+def test_an_unknown_auth_mode_stops_the_api(raw):
+    with pytest.raises(ValueError, match="AUTH_MODE"):
+        config.check_auth_settings(raw, TENANT, AUDIENCE)
+
+
+def test_the_api_refuses_to_start_with_a_mistyped_auth_mode(monkeypatch):
+    """Before: any value but "jwt" silently ran dev mode, which trusts X-User-Id."""
+    from sme_chatbot.api import main
+
+    monkeypatch.setattr(config, "AUTH_MODE", "jwt_")
+    with pytest.raises(ValueError, match="AUTH_MODE"):
+        main.create_app()
+
+
+def test_bad_auth_settings_do_not_break_importing_config(monkeypatch):
+    """The ingestion and eval CLIs share the .env but never check tokens."""
+    monkeypatch.setenv("AUTH_MODE", "none")
+    monkeypatch.setenv("JWT_TENANT_ID", "contoso.onmicrosoft.com")
+    try:
+        importlib.reload(config)
+    finally:
+        monkeypatch.undo()
+        importlib.reload(config)
+
+
+def test_an_unknown_auth_mode_does_not_skip_token_checks(monkeypatch):
+    monkeypatch.setattr(config, "AUTH_MODE", "none")
+    with pytest.raises(HTTPException) as exc:
+        auth.get_identity(authorization=None, x_user_id="someone")
+    assert exc.value.status_code == 401
 
 
 @pytest.mark.parametrize(
@@ -124,17 +147,20 @@ def test_the_backend_refuses_to_start_with_a_mistyped_auth_mode(monkeypatch):
         (TENANT, ""),
         (TENANT, "changeme"),
         (TENANT, "CHANGEME"),
+        (TENANT, " , "),
+        (TENANT, f"{AUDIENCE},changeme"),
     ],
 )
 def test_jwt_mode_without_real_settings_stops_startup(tenant, audience):
     with pytest.raises(ValueError, match="AUTH_MODE=jwt"):
-        config._check_jwt_settings("jwt", tenant, audience)
+        config.check_auth_settings("jwt", tenant, audience)
 
 
 def test_jwt_settings_are_accepted_when_real_and_ignored_in_dev_mode():
-    config._check_jwt_settings("jwt", TENANT, AUDIENCE)
-    config._check_jwt_settings("jwt", TENANT.upper(), AUDIENCE)
-    config._check_jwt_settings("dev", "", "changeme")
+    config.check_auth_settings("jwt", TENANT, AUDIENCE)
+    config.check_auth_settings("jwt", TENANT.upper(), AUDIENCE)
+    config.check_auth_settings("jwt", TENANT, f"{AUDIENCE}, {TENANT}")
+    config.check_auth_settings("dev", "", "changeme")
 
 
 def test_dev_mode_warns_at_startup(monkeypatch, caplog):
@@ -177,6 +203,20 @@ def test_a_token_without_an_issuer_is_rejected(jwks):
 
 def test_a_token_for_another_audience_is_rejected(jwks):
     _rejected(_token(aud="api://someone-else"))
+
+
+def test_a_token_for_any_configured_audience_is_accepted(jwks, monkeypatch):
+    """A v1.0 token's aud is whatever resource the caller asked for: the GUID or the App ID URI."""
+    guid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    monkeypatch.setattr(config, "JWT_AUDIENCE", f"{guid}, {AUDIENCE}")
+    assert _identity(_token(aud=guid)).user_id == "caller-oid"
+    assert _identity(_token(aud=AUDIENCE)).user_id == "caller-oid"
+    assert _identity(_token(aud=["other", guid])).user_id == "caller-oid"
+    _rejected(_token(aud="api://someone-else"))
+
+
+def test_a_token_without_an_audience_is_rejected(jwks):
+    _rejected(_token(aud=None))
 
 
 def test_a_token_signed_by_a_key_not_in_the_jwks_is_rejected(jwks):
@@ -238,3 +278,97 @@ def test_concurrent_first_requests_share_one_download(jwks, monkeypatch):
     assert started.is_set()
     assert results == ["caller-oid"] * 8
     assert jwks.fetches == 1
+
+
+# ---------------------------------------------------------------------------
+# A slow or dead JWKS endpoint must not queue requests behind each other
+# ---------------------------------------------------------------------------
+
+
+def _run_concurrently(n, fn):
+    outcomes = []
+    threads = [threading.Thread(target=lambda: outcomes.append(fn())) for _ in range(n)]
+    start = time.perf_counter()
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return outcomes, time.perf_counter() - start
+
+
+def test_a_failing_download_is_shared_not_repeated_one_after_another(jwks, monkeypatch):
+    import httpx
+
+    calls = []
+
+    def _failing_fetch():
+        calls.append(1)
+        time.sleep(0.3)
+        raise httpx.ConnectTimeout("jwks down")
+
+    monkeypatch.setattr(auth, "_fetch_jwks", _failing_fetch)
+    token = _token()
+
+    def _call():
+        try:
+            _identity(token)
+        except HTTPException as exc:
+            return exc.status_code
+
+    outcomes, elapsed = _run_concurrently(8, _call)
+
+    assert outcomes == [401] * 8
+    assert len(calls) == 1  # before: 8 downloads in a row, ~2.4 s
+    assert elapsed < 1.0
+
+
+def test_the_lock_is_free_while_the_download_runs(jwks, monkeypatch):
+    release = threading.Event()
+    started = threading.Event()
+
+    def _blocked_fetch():
+        started.set()
+        release.wait(5)
+        return {"keys": [_PUBLIC]}
+
+    monkeypatch.setattr(auth, "_fetch_jwks", _blocked_fetch)
+    thread = threading.Thread(target=lambda: _identity(_token()))
+    thread.start()
+    assert started.wait(5)
+    try:
+        assert auth._jwks_lock.acquire(timeout=1)  # what /health or any other thread needs
+        auth._jwks_lock.release()
+    finally:
+        release.set()
+        thread.join()
+
+
+def test_a_failed_download_is_not_retried_before_the_minimum_interval(jwks, monkeypatch):
+    import httpx
+
+    attempts = []
+
+    def _failing_fetch():
+        attempts.append(1)
+        raise httpx.ConnectError("jwks down")
+
+    monkeypatch.setattr(auth, "_fetch_jwks", _failing_fetch)
+    for _ in range(20):
+        assert "signing keys" in _rejected(_token())
+    assert len(attempts) == 1
+
+    jwks.now += auth._JWKS_MIN_REFRESH_SECONDS
+    _rejected(_token())
+    assert len(attempts) == 2
+
+
+def test_the_keys_are_picked_up_once_the_endpoint_recovers(jwks, monkeypatch):
+    import httpx
+
+    healthy = auth._fetch_jwks
+    monkeypatch.setattr(auth, "_fetch_jwks", lambda: (_ for _ in ()).throw(httpx.ConnectError("down")))
+    _rejected(_token())
+
+    monkeypatch.setattr(auth, "_fetch_jwks", healthy)
+    jwks.now += auth._JWKS_MIN_REFRESH_SECONDS
+    assert _identity(_token()).user_id == "caller-oid"

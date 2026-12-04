@@ -109,10 +109,14 @@ CHAT_TOOL_CONCURRENCY = _get_positive_int("CHAT_TOOL_CONCURRENCY", DEFAULT_TOOL_
 
 # --- Auth ----------------------------------------------------------------
 
-# "dev" or "jwt", any case. Anything else stops startup: a typo must never fall back to dev
-# mode, which trusts the caller's X-User-Id.
-AUTH_MODE = _get_choice("AUTH_MODE", ("dev", "jwt"))
+# "dev" or "jwt", any case (normalised here, validated by ``check_auth_settings``). The check
+# runs when the API starts, not at import, so the ingestion and eval CLIs sharing a ``.env``
+# are not stopped by a setting only the API uses. Anything but "dev" is treated as jwt by
+# ``get_identity``, so a typo can never fall back to dev mode, which trusts the caller's X-User-Id.
+AUTH_MODE = os.environ.get("AUTH_MODE", "dev").strip().lower() or "dev"
 JWT_TENANT_ID = os.environ.get("JWT_TENANT_ID", "").strip()
+# One or more accepted audiences, comma-separated: a v1.0 token's ``aud`` is the resource the
+# caller asked for, either the API's client-id GUID or its App ID URI.
 JWT_AUDIENCE = os.environ.get("JWT_AUDIENCE", "").strip()
 # A chat request without a `scope` sees no documents (documents domain) when true. Off by
 # default, so clients that send no scope (the Gradio frontend, the eval runner) keep
@@ -123,21 +127,30 @@ _GUID_RE = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
 _PLACEHOLDERS = {"", "changeme"}
 
 
-def _check_jwt_settings(auth_mode: str, tenant_id: str, audience: str) -> None:
-    """In jwt mode, refuse to start without a real tenant id and audience.
+def parse_audiences(raw: str) -> tuple[str, ...]:
+    """The audiences in a comma-separated ``JWT_AUDIENCE`` value, blanks dropped."""
+    return tuple(a.strip() for a in raw.split(",") if a.strip())
+
+
+def check_auth_settings(auth_mode: str, tenant_id: str, audience: str) -> None:
+    """Refuse to start the API on an unknown ``AUTH_MODE``, or in jwt mode without
+    a real tenant id and audience.
 
     The tenant must be the directory's GUID: tokens name their issuer by it, so a
     domain name would make every token fail the issuer check.
     """
+    if auth_mode not in ("dev", "jwt"):
+        raise ValueError(f"AUTH_MODE={auth_mode!r} is not one of 'dev', 'jwt'")
     if auth_mode != "jwt":
         return
-    if audience.lower() in _PLACEHOLDERS:
-        raise ValueError("AUTH_MODE=jwt needs JWT_AUDIENCE (the API's application id or id URI)")
+    audiences = parse_audiences(audience)
+    if not audiences or any(a.lower() in _PLACEHOLDERS for a in audiences):
+        raise ValueError(
+            "AUTH_MODE=jwt needs JWT_AUDIENCE (the API's application id and/or id URI, comma-separated)"
+        )
     if tenant_id.lower() in _PLACEHOLDERS or not _GUID_RE.match(tenant_id):
         raise ValueError(f"AUTH_MODE=jwt needs JWT_TENANT_ID as the Entra tenant's GUID, got {tenant_id!r}")
 
-
-_check_jwt_settings(AUTH_MODE, JWT_TENANT_ID, JWT_AUDIENCE)
 
 # --- ChromaDB collections --------------------------------------------------
 

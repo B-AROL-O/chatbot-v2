@@ -119,6 +119,8 @@ def _telemetry_enabled() -> bool:
 
 def create_app() -> FastAPI:
     logging.basicConfig(level=getattr(logging, config.LOG_LEVEL.upper(), logging.INFO))
+    # Fail closed: a mistyped AUTH_MODE or missing jwt settings stop the API, not the other CLIs.
+    config.check_auth_settings(config.AUTH_MODE, config.JWT_TENANT_ID, config.JWT_AUDIENCE)
     if _telemetry_enabled():
         # Imported only here: with both flags off no OpenTelemetry SDK module is loaded.
         from sme_chatbot.telemetry.setup import setup_telemetry

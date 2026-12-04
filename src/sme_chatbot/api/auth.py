@@ -7,9 +7,10 @@
   than at import time, so importing this module never makes a network call
   and dev-mode usage is never affected. A token must be signed by a key of
   the configured tenant, name that tenant as its issuer (v1 or v2 format) and
-  in ``tid``, and carry ``JWT_AUDIENCE``. An unknown ``kid`` refreshes the
-  keys at most once per ``_JWKS_MIN_REFRESH_SECONDS``, so junk tokens cannot
-  turn every request into a key download. Claim→scope mapping is a stub:
+  in ``tid``, and carry one of the ``JWT_AUDIENCE`` values. An unknown ``kid``
+  refreshes the keys at most once per ``_JWKS_MIN_REFRESH_SECONDS`` (a failed
+  download counts too), so junk tokens cannot turn every request into a key
+  download, and concurrent requests share one download. Claim→scope mapping is a stub:
   any validated token yields an unrestricted ``RequestIdentity``.
 
 Handlers/tools never see headers or tokens directly — only the
@@ -21,6 +22,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from concurrent.futures import Future
 
 import httpx
 from fastapi import Header, HTTPException, status
@@ -36,10 +38,15 @@ _JWKS_TTL_SECONDS = 3600
 # The least time between two key downloads forced by an unknown ``kid``.
 _JWKS_MIN_REFRESH_SECONDS = 60
 
-# Lazy, process-wide JWKS cache. Populated on first ``jwt``-mode request.
-# The lock also makes concurrent requests share one download instead of each starting one.
+# Lazy, process-wide JWKS state, guarded by ``_jwks_lock``. The lock is only ever held to read or
+# update this state, never across the HTTP call: one thread downloads (single flight, via
+# ``_jwks_inflight``) and the others wait for its result or error, so a slow or dead JWKS
+# endpoint costs every request at most one timeout, in parallel, not one after another.
 _jwks_cache: dict | None = None
-_jwks_cache_time: float = 0.0
+_jwks_cache_time: float = 0.0  # last successful download
+_jwks_attempt_time: float | None = None  # last download attempt, successful or not
+_jwks_error: Exception | None = None  # the last attempt's failure, kept for the backoff
+_jwks_inflight: Future | None = None
 _jwks_lock = threading.Lock()
 
 
@@ -54,19 +61,43 @@ def _fetch_jwks() -> dict:
 
 
 def _get_jwks(force_refresh: bool = False) -> dict:
-    """Return the cached JWKS, fetching it when missing or older than the TTL.
+    """Return the cached JWKS, downloading it when missing or older than the TTL.
 
-    ``force_refresh`` (an unknown ``kid``: the keys may have rotated) fetches
-    again only if the last download is older than ``_JWKS_MIN_REFRESH_SECONDS``.
+    ``force_refresh`` (an unknown ``kid``: the keys may have rotated) downloads
+    again only if the last attempt is older than ``_JWKS_MIN_REFRESH_SECONDS``.
+    That interval also applies after a failed attempt: until it passes, callers
+    get the stale keys if there are any, else the remembered error.
     """
-    global _jwks_cache, _jwks_cache_time
+    global _jwks_cache, _jwks_cache_time, _jwks_attempt_time, _jwks_error, _jwks_inflight
     with _jwks_lock:
-        age = time.monotonic() - _jwks_cache_time
-        stale = _jwks_cache is None or age > _JWKS_TTL_SECONDS
-        if stale or (force_refresh and age >= _JWKS_MIN_REFRESH_SECONDS):
-            _jwks_cache = _fetch_jwks()
-            _jwks_cache_time = time.monotonic()
-        return _jwks_cache
+        now = time.monotonic()
+        expired = _jwks_cache is None or (now - _jwks_cache_time) > _JWKS_TTL_SECONDS
+        if not expired and not force_refresh:
+            return _jwks_cache
+        if _jwks_inflight is not None:
+            pending, leader = _jwks_inflight, False
+        elif _jwks_attempt_time is not None and (now - _jwks_attempt_time) < _JWKS_MIN_REFRESH_SECONDS:
+            if _jwks_cache is not None:
+                return _jwks_cache
+            raise _jwks_error  # type: ignore[misc]  # cache is None only after a failed attempt
+        else:
+            pending = _jwks_inflight = Future()
+            leader = True
+    if not leader:
+        return pending.result()
+    try:
+        jwks = _fetch_jwks()
+    except BaseException as exc:
+        with _jwks_lock:
+            _jwks_attempt_time, _jwks_error, _jwks_inflight = time.monotonic(), exc, None
+        pending.set_exception(exc)
+        raise
+    with _jwks_lock:
+        _jwks_cache = jwks
+        _jwks_cache_time = _jwks_attempt_time = time.monotonic()
+        _jwks_error, _jwks_inflight = None, None
+    pending.set_result(jwks)
+    return jwks
 
 
 def _issuers() -> tuple[str, str]:
@@ -118,14 +149,22 @@ def _validate_jwt(token: str) -> dict:
             token,
             key,
             algorithms=[key.get("alg", "RS256")],
-            audience=config.JWT_AUDIENCE,
             issuer=_issuers(),
+            # ``aud`` is checked below against every accepted value; jose takes only one.
+            options={"verify_aud": False},
         )
     except JOSEError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=f"Invalid token: {exc}",
         ) from exc
+    aud = claims.get("aud")
+    token_audiences = {aud} if isinstance(aud, str) else set(aud or [])
+    if not token_audiences & set(config.parse_audiences(config.JWT_AUDIENCE)):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid token: wrong audience",
+        )
     if str(claims.get("tid", "")).lower() != config.JWT_TENANT_ID.lower():
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -139,7 +178,8 @@ def get_identity(
     x_user_id: str | None = Header(default=None, alias="X-User-Id"),
 ) -> RequestIdentity:
     """FastAPI dependency resolving the caller's :class:`RequestIdentity`."""
-    if config.AUTH_MODE == "jwt":
+    # Only an explicit "dev" skips the checks: any other value is treated as jwt (fail closed).
+    if config.AUTH_MODE != "dev":
         if not authorization or not authorization.lower().startswith("bearer "):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
