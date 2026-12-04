@@ -337,7 +337,13 @@ def search_documents(
 
 def _search(query, n_results, identity, category, serial, customer, language) -> list:
     where = build_where(identity, category=category, serial=serial, customer=customer, language=language)
-    logger.info("search_documents: %r (n=%d, where=%r)", query, n_results, where)
+    # Not ``where``: with a scope it lists every permitted machine, on every search.
+    logger.info(
+        "search_documents: %r (n=%d, permitted_serials=%s)",
+        query,
+        n_results,
+        "all" if identity.permitted_serials is None else len(identity.permitted_serials),
+    )
     k = max(n_results, _CANDIDATES)
     dense = _dense_hits(query, where, k if _get_lexical() else n_results)
     lexical = _lexical_hits(query, where, k)
@@ -526,9 +532,10 @@ def resolve_serial(
     Two different known serials in the same message is ambiguous: ``None``.
     With ``permitted_serials`` (the request's scope), a candidate outside it
     is ignored before the library is asked, so the answer never reveals
-    whether another machine has documents. A turn whose candidates the scope
-    removed entirely yields ``None`` rather than an earlier turn's machine:
-    "e la M05691?" after "la 91123 quanto pesa?" is about M05691, not 91123.
+    whether another machine has documents. A turn left with no candidate falls
+    through to the earlier turns like any other, so a stray quantity ("e dopo
+    10000 cicli?") does not unbind the machine; ``out_of_scope_serials`` lets
+    the caller tell the model that the message named something else.
     """
     allowed = None if permitted_serials is None else {s.lower() for s in permitted_serials}
     turns = [message] + [
@@ -536,16 +543,27 @@ def resolve_serial(
     ]
     for turn in turns:
         candidates = detect_serials(turn)
-        if allowed is not None and candidates:
+        if allowed is not None:
             candidates = [s for s in candidates if s.lower() in allowed]
-            if not candidates:
-                return None
         known = [s for s in candidates[:_MAX_SERIAL_LOOKUPS] if _is_known_serial(s)]
         if len(known) == 1:
             return known[0]
         if len(known) > 1:
             return None
     return None
+
+
+def out_of_scope_serials(message: str, permitted_serials: list[str] | None) -> list[str]:
+    """Candidates in ``message`` that the scope drops (none without a scope).
+
+    No library lookup: the answer must not depend on whether the machine
+    exists, or a user could probe for other machines. Quantities such as
+    "10000" show up here too; the prompt note that uses this is worded for that.
+    """
+    if permitted_serials is None:
+        return []
+    allowed = {s.lower() for s in permitted_serials}
+    return [s for s in detect_serials(message) if s.lower() not in allowed][:_MAX_SERIAL_LOOKUPS]
 
 
 TOOL_DEFINITIONS = [

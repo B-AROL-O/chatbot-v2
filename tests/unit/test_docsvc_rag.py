@@ -456,6 +456,15 @@ def test_lexical_path_never_returns_a_chunk_outside_identity(docsvc_rag_module, 
     assert all(r["document_id"] == "m" for r in res["results"])
 
 
+def test_a_search_logs_the_number_of_permitted_machines_not_the_list(docsvc_rag_module, monkeypatch, caplog):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_MANUAL_CHUNKS)
+    machines = [f"9{i:04d}" for i in range(500)]
+    with caplog.at_level("INFO", logger=docsvc_rag_module.logger.name):
+        docsvc_rag_module.search_documents("produzione", identity=RequestIdentity(permitted_serials=machines))
+    assert "permitted_serials=500" in caplog.text
+    assert "90123" not in caplog.text
+
+
 def test_permitted_serials_keep_other_machines_out_of_both_retrieval_paths(docsvc_rag_module, monkeypatch):
     """The scope's machine list filters the dense query and the lexical re-fetch alike,
     and the model's own serial argument can narrow it but never widen it."""
@@ -576,15 +585,36 @@ def test_resolve_serial_only_accepts_serials_the_library_knows(docsvc_rag_module
     assert docsvc_rag_module.resolve_serial("e il peso?", history) == "90001"
 
 
-def test_an_out_of_scope_serial_does_not_fall_back_to_an_earlier_machine(docsvc_rag_module, monkeypatch):
-    """"e la M04242?" after "la 91123 quanto pesa?" is about M04242: with only 91123 in scope,
-    binding 91123 would answer a question about M04242 from 91123's documents."""
+def test_a_stray_number_does_not_unbind_the_machine_of_an_earlier_turn(docsvc_rag_module, monkeypatch):
+    """Quantities and part codes match the serial regex: "e dopo 10000 cicli?" must keep 91123."""
     _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_serial_chunks("91123", "m04242"))
     history = [{"role": "user", "content": "la 91123 quanto pesa?"}, {"role": "assistant", "content": "1200 kg"}]
     resolve = docsvc_rag_module.resolve_serial
-    assert resolve("e la M04242?", history, permitted_serials=["91123"]) is None
-    assert resolve("e la M04242?", history, permitted_serials=["91123", "M04242"]) == "M04242"
-    assert resolve("e la potenza?", history, permitted_serials=["91123"]) == "91123"
+    scope = ["91123"]
+    for noise in ("e dopo 10000 cicli?", "a 36000 bottiglie/ora", "il codice ricambio 45123", "fusibile da 100A"):
+        assert resolve(noise, history, permitted_serials=scope) == "91123", noise
+    assert resolve("e la potenza?", history, permitted_serials=scope) == "91123"
+    assert resolve("e dopo 10000 cicli?", history, permitted_serials=scope) == "91123"  # still, a turn later
+
+
+def test_an_out_of_scope_machine_is_reported_without_a_library_lookup(docsvc_rag_module, monkeypatch):
+    """"e la M04242?" after "la 91123 quanto pesa?": 91123 stays bound, and the caller is told the
+    message named M04242 — whether or not the library has it (no lookup, nothing to probe)."""
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_serial_chunks("91123", "m04242"))
+    monkeypatch.setattr(docsvc_rag_module, "_is_known_serial", lambda s: pytest.fail("looked up " + s))
+    out = docsvc_rag_module.out_of_scope_serials
+    assert out("e la M04242?", ["91123"]) == ["M04242"]
+    assert out("e la M09999?", ["91123"]) == ["M09999"]
+    assert out("e la M04242?", ["91123", "m04242"]) == []
+    assert out("e la 91123?", ["91123"]) == []
+    assert out("e la M04242?", None) == []
+
+
+def test_resolve_serial_with_a_scope_ignores_an_out_of_scope_serial(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_serial_chunks("91123", "m04242"))
+    resolve = docsvc_rag_module.resolve_serial
+    assert resolve("e la M04242?", None, permitted_serials=["91123"]) is None
+    assert resolve("e la M04242?", None, permitted_serials=["91123", "M04242"]) == "M04242"
 
 
 def test_default_serial_fills_only_a_missing_serial(docsvc_rag_module, monkeypatch):

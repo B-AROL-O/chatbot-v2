@@ -43,6 +43,20 @@ def test_documents_domain_resolves_the_serial_within_the_scope(monkeypatch):
     assert seen == [["90001"], None]
 
 
+def test_documents_domain_notes_a_serial_the_scope_dropped(monkeypatch):
+    """The note is the same for any dropped candidate, so it cannot be used to probe for machines."""
+    monkeypatch.setattr(domains, "resolve_serial", lambda message, history=None, permitted_serials=None: "90001")
+    scoped = RequestIdentity(permitted_serials=["90001"])
+    notes = []
+    for message in ("e la M04242?", "e la M09999?"):
+        prompt = domains.documents_domain_for(scoped, message).system_prompt
+        notes.append(prompt.split("The latest message also names ")[1].replace(message[-6:-1], "X"))
+        assert "matricola 90001" in prompt  # the earlier machine stays bound
+    assert notes[0] == notes[1]
+    assert "also names" not in domains.documents_domain_for(scoped, "e la 90001?").system_prompt
+    assert "also names" not in domains.documents_domain_for(RequestIdentity(), "e la M04242?").system_prompt
+
+
 def test_documents_domain_defines_a_pre_search_only_with_a_serial(monkeypatch):
     # Without a machine in scope the prompt says "do not search yet"
     monkeypatch.setattr(domains, "resolve_serial", lambda message, history=None, permitted_serials=None: "90001")

@@ -20,7 +20,7 @@ from sme_chatbot.tools import dispatch as _cdo_dispatch
 from sme_chatbot.tools.docsvc_rag import TOOL_DEFINITIONS as _DOCUMENTS_TOOL_DEFINITIONS
 from sme_chatbot.tools.docsvc_rag import dispatch as _documents_dispatch
 from sme_chatbot.tools.docsvc_rag import make_dispatch as make_documents_dispatch
-from sme_chatbot.tools.docsvc_rag import resolve_serial
+from sme_chatbot.tools.docsvc_rag import out_of_scope_serials, resolve_serial
 from sme_chatbot.tools.manuals_rag import TOOL_DEFINITIONS as _MANUALS_TOOL_DEFINITIONS
 from sme_chatbot.tools.manuals_rag import dispatch as _manuals_dispatch
 
@@ -177,6 +177,7 @@ def documents_domain_for(
     serial = resolve_serial(message, history, identity.permitted_serials)
     base = DOMAINS[config.DOCUMENTS_DOMAIN_KEY]
     prompt = base.system_prompt
+    dropped = out_of_scope_serials(message, identity.permitted_serials)
     if serial:
         prompt += (
             f"\n\nMachine in scope for this conversation: matricola {serial}, "
@@ -195,6 +196,12 @@ def documents_domain_for(
             "troubleshooting step or part — do not search yet and do not "
             "give a value from any manual: ask the user which machine "
             "(matricola) it is, ending your reply with that question."
+        )
+    if dropped:
+        # The same note whether or not the dropped number is a real machine, so it reveals nothing.
+        prompt += (
+            f"\n\nThe latest message also names {', '.join(dropped)}, which is not one of the "
+            "user's machines. If the question is about it, say there are no documents for it."
         )
     return replace(
         base,
