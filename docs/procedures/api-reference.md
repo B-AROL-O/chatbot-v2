@@ -97,7 +97,7 @@ Request body:
 | `message` | yes | The user's latest turn. |
 | `history` | no (default `[]`) | Prior turns, `role` restricted to `user`/`assistant`. |
 | `stream` | no (default `true`) | See below. |
-| `scope` | no (default none) | What the end user may see: `{"machines": [serial, ...]}`. See [Request scope](#request-scope). A missing `machines`, or one that is not a list of strings → `422`. |
+| `scope` | no (default none) | What the end user may see: `{"machines": [serial, ...]}`. See [Request scope](#request-scope). A missing `machines`, one that is not a list of strings, or one longer than 10,000 serials → `422`. |
 
 ### Request scope
 
@@ -114,7 +114,11 @@ chunks whose `serial` tag equals one of these values:
 - **Narrowing only.** A `serial` the model passes to a tool, or one the
   conversation names, must be in the list; any other serial returns nothing.
   A serial named in the conversation that is outside the list is ignored, and
-  the library is not asked about it.
+  the library is not asked about it. If a message names only such serials,
+  no machine is bound for it: the reply does not fall back to a machine an
+  earlier message named.
+- **At most 10,000 serials** (`MAX_SCOPE_MACHINES` in `api/schemas.py`); a
+  longer list → `422`, never a silently widened or truncated search.
 - **Empty list.** `"machines": []` matches no document.
 
 Without `scope`, `REQUIRE_SCOPE` decides:

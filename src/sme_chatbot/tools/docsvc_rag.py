@@ -526,7 +526,9 @@ def resolve_serial(
     Two different known serials in the same message is ambiguous: ``None``.
     With ``permitted_serials`` (the request's scope), a candidate outside it
     is ignored before the library is asked, so the answer never reveals
-    whether another machine has documents.
+    whether another machine has documents. A turn whose candidates the scope
+    removed entirely yields ``None`` rather than an earlier turn's machine:
+    "e la M05691?" after "la 91123 quanto pesa?" is about M05691, not 91123.
     """
     allowed = None if permitted_serials is None else {s.lower() for s in permitted_serials}
     turns = [message] + [
@@ -534,8 +536,10 @@ def resolve_serial(
     ]
     for turn in turns:
         candidates = detect_serials(turn)
-        if allowed is not None:
+        if allowed is not None and candidates:
             candidates = [s for s in candidates if s.lower() in allowed]
+            if not candidates:
+                return None
         known = [s for s in candidates[:_MAX_SERIAL_LOOKUPS] if _is_known_serial(s)]
         if len(known) == 1:
             return known[0]

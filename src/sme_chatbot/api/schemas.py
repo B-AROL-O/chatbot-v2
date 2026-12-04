@@ -10,6 +10,10 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+# Largest ``scope.machines`` accepted. Well below the ~32k SQL parameters at which
+# Chroma rejects a ``$in`` filter; a 10k-serial filter costs ~25 ms per query.
+MAX_SCOPE_MACHINES = 10_000
+
 
 class ChatMessage(BaseModel):
     """One turn of prior conversation history."""
@@ -25,9 +29,13 @@ class ChatScope(BaseModel):
     Retrieval in the ``documents`` domain keeps only chunks whose ``serial``
     tag equals one of them, ignoring case and nothing else; an empty list
     matches no document. Additive to the §4.1 shape.
+
+    At most ``MAX_SCOPE_MACHINES`` entries, else ``422``: each serial is one
+    SQL parameter in Chroma's ``$in`` filter and the lexical pre-filter, and
+    Chroma fails the whole query past ~32k of them ("too many SQL variables").
     """
 
-    machines: list[str]
+    machines: list[str] = Field(max_length=MAX_SCOPE_MACHINES)
 
 
 class ChatRequest(BaseModel):

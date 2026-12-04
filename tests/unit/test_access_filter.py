@@ -325,7 +325,10 @@ def test_empty_permitted_serials_match_nothing():
 
 
 def test_permitted_serials_are_not_normalised_beyond_case():
-    """ADR: no trimming, prefix or leading-zero rules, so two machines never merge."""
+    """No trimming, prefix or leading-zero rules, so two machines never merge.
+
+    The matching rule is documented in docs/procedures/api-reference.md, "Request scope".
+    """
     identity = RequestIdentity(permitted_serials=[" 91123", "04242", "M4242"])
     assert build_where(identity) == {"serial": {"$in": [" 91123", "04242", "m4242"]}}
 

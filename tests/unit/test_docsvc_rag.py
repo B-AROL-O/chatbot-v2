@@ -576,6 +576,17 @@ def test_resolve_serial_only_accepts_serials_the_library_knows(docsvc_rag_module
     assert docsvc_rag_module.resolve_serial("e il peso?", history) == "90001"
 
 
+def test_an_out_of_scope_serial_does_not_fall_back_to_an_earlier_machine(docsvc_rag_module, monkeypatch):
+    """"e la M04242?" after "la 91123 quanto pesa?" is about M04242: with only 91123 in scope,
+    binding 91123 would answer a question about M04242 from 91123's documents."""
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_serial_chunks("91123", "m04242"))
+    history = [{"role": "user", "content": "la 91123 quanto pesa?"}, {"role": "assistant", "content": "1200 kg"}]
+    resolve = docsvc_rag_module.resolve_serial
+    assert resolve("e la M04242?", history, permitted_serials=["91123"]) is None
+    assert resolve("e la M04242?", history, permitted_serials=["91123", "M04242"]) == "M04242"
+    assert resolve("e la potenza?", history, permitted_serials=["91123"]) == "91123"
+
+
 def test_default_serial_fills_only_a_missing_serial(docsvc_rag_module, monkeypatch):
     calls = []
     monkeypatch.setitem(

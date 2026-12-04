@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 
 import sme_chatbot.api.main as main_mod
 from sme_chatbot import config
+from sme_chatbot.api import schemas
 from sme_chatbot.core.events import (
     Citation,
     DoneEvent,
@@ -333,6 +334,16 @@ def test_an_empty_machine_list_is_kept_empty(app_client, set_stream_chat):
 @pytest.mark.parametrize("scope", [{}, {"machines": "91123"}, {"machines": [None]}, ["91123"]])
 def test_a_malformed_scope_returns_422(app_client, scope):
     resp = app_client.post("/chat/message", json={"domain": "sample_manuals", "message": "hi", "scope": scope})
+    assert resp.status_code == 422
+
+
+def test_scope_machines_are_capped(app_client, set_stream_chat):
+    limit = schemas.MAX_SCOPE_MACHINES
+    at_limit = [f"{i:05d}" for i in range(limit)]
+    assert len(_post_capturing_identity(app_client, set_stream_chat, scope={"machines": at_limit}).permitted_serials) == limit
+    resp = app_client.post(
+        "/chat/message", json={"domain": "sample_manuals", "message": "hi", "scope": {"machines": [*at_limit, "M1"]}}
+    )
     assert resp.status_code == 422
 
 
