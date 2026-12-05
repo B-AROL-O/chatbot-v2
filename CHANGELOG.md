@@ -5,9 +5,26 @@ Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 
 ## Unreleased
 
+All new settings are off by default.
+
 - Helm chart for Kubernetes in `charts/chatbotv2/`: the backend, the optional
   Gradio frontend, settings and secrets, the data volume, on-demand ingestion
   and an optional Ingress. See `docs/procedures/kubernetes-deployment.md`
+- OpenTelemetry export, opt-in: `OTEL_METRICS_ENABLED` pushes metrics over OTLP
+  (the `gen_ai.*` semantic conventions and `sme_chatbot.*`), and
+  `OTEL_LOGS_ENABLED` sends the log records too. Any collector works through
+  the standard `OTEL_*` settings. In Docker Compose the Alloy service
+  (profile `observability`) receives OTLP and forwards metrics to
+  `METRICS_OTLP_URL`
+- Token usage: the `done` event's `usage` reports `input_tokens` and
+  `output_tokens` for the turn and for each LLM call, when the LLM server
+  reports them, and eval reports record them
+- Changed: conversation content (user messages, answers, and the tools'
+  arguments such as search queries and SQL) is logged at DEBUG only, no longer
+  at INFO
+- Fix: `GET /health` answers at once when the backend is busy. It used to wait
+  for a worker thread behind the running chats, long enough under load for a
+  Kubernetes liveness probe to restart the pod
 
 ## 2.1.0 — 2026-12-05
 

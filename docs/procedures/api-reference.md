@@ -189,6 +189,8 @@ instead of an `error` event.
 {
   "rounds": 2,
   "round_limit_hit": false,
+  "input_tokens": 2600,
+  "output_tokens": 140,
   "timings": {
     "setup_ms": 40,
     "total_ms": 900,
@@ -197,8 +199,10 @@ instead of an `error` event.
     "tool_ms": 250,
     "tool_wall_ms": 250,
     "llm_calls": [
-      {"round": 0, "first_chunk_ms": 100, "total_ms": 150, "finish": "tool_calls"},
-      {"round": 1, "first_chunk_ms": 400, "total_ms": 500, "finish": "stop"}
+      {"round": 0, "first_chunk_ms": 100, "total_ms": 150, "finish": "tool_calls",
+       "input_tokens": 1000, "output_tokens": 20, "response_model": "gpt-6-luna"},
+      {"round": 1, "first_chunk_ms": 400, "total_ms": 500, "finish": "stop",
+       "input_tokens": 1600, "output_tokens": 120, "response_model": "gpt-6-luna"}
     ],
     "tools": [{"name": "search_documents", "ms": 250, "ok": true}]
   }
@@ -229,7 +233,12 @@ instead of an `error` event.
   call per round, or sequential calls, give the same value for both.
 - `finish` is `tool_calls`, `stop`, or `forced_final` (the tools-less call made
   after hitting the round cap).
-- Token counts and cost are not part of `usage` yet.
+- `input_tokens` / `output_tokens` are the turn's totals over the LLM calls
+  that reported usage, and each `llm_calls` entry has its own. They are absent
+  when the LLM server reports no usage, which some chat-completions servers do.
+- `response_model` is the model the server says answered the call, taken from
+  the streamed chunks. It is absent when the chunks name none.
+- Cost is not part of `usage`.
 
 ### `Citation` object
 
