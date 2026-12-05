@@ -134,9 +134,13 @@ def create_app() -> FastAPI:
     )
 
     @app.get("/health")
-    def health() -> dict:
+    async def health() -> dict:
         # Unauthenticated regardless of AUTH_MODE (plan §4.1) — an
         # orchestrator restarting a stuck pod must never need credentials.
+        # `async def` runs it on the event loop: a sync endpoint would wait for
+        # a free worker thread, and streamed chats hold those while they wait
+        # on the LLM, so under load a liveness probe would time out and get
+        # the pod restarted. Keep it non-blocking.
         # Keep this payload cheap: liveness + the minimum an orchestrator or
         # a fresh Gradio client needs to route requests. Anything about how
         # the backend is *configured* (model, LLM URL, auth mode, ...)
