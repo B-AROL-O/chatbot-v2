@@ -107,6 +107,10 @@ Included once, from the ConfigMap template.
 {{- if and .Values.documentsDomain.systemPrompt (hasKey .Values.config "DOCUMENTS_SYSTEM_PROMPT_FILE") }}
 {{- fail "set either documentsDomain.systemPrompt or config.DOCUMENTS_SYSTEM_PROMPT_FILE, not both" }}
 {{- end }}
+{{- $authMode := .Values.config.AUTH_MODE | default "dev" | toString }}
+{{- if and .Values.gradio.enabled (eq $authMode "jwt") }}
+{{- fail "gradio.enabled with config.AUTH_MODE=jwt: the Gradio frontend sends no bearer token, so every chat would get a 401. Set gradio.enabled: false and use your own client, or use AUTH_MODE=dev with the frontend kept internal" }}
+{{- end }}
 {{- if gt (int .Values.api.replicaCount) 1 }}
 {{- if not .Values.persistence.enabled }}
 {{- fail "api.replicaCount > 1 needs persistence.enabled: with an emptyDir each replica would have its own, empty, data" }}
@@ -120,6 +124,9 @@ Included once, from the ConfigMap template.
 {{- range .paths }}
 {{- if not (has .backend (list "gradio" "api")) }}
 {{- fail (printf "ingress path %s: backend must be gradio or api, not %q" .path .backend) }}
+{{- end }}
+{{- if and (eq .backend "api") (ne $authMode "jwt") }}
+{{- fail (printf "ingress path %s routes to the api, but config.AUTH_MODE is %q: that mode trusts every caller. Set AUTH_MODE=jwt to expose the api" .path $authMode) }}
 {{- end }}
 {{- if and (eq .backend "gradio") (not $.Values.gradio.enabled) }}
 {{- fail (printf "ingress path %s routes to gradio, but gradio.enabled is false" .path) }}

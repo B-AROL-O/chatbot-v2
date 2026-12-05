@@ -79,6 +79,28 @@ kubectl -n chatbot create secret generic chatbot-secrets \
   --from-literal=LLM_API_TOKEN=... --from-literal=DOCSVC_READ_CLIENT_SECRET=...
 ```
 
+The chart restarts the pods when its own Secret changes, but it cannot see a
+Secret it does not manage. After rotating a key in `existingSecret`, restart
+the backend yourself:
+
+```bash
+kubectl -n chatbot rollout restart deploy/chatbot-chatbotv2-api
+```
+
+### Authentication and the Gradio frontend
+
+`AUTH_MODE` decides who may call the backend, and the frontend only works in
+one of the two modes:
+
+| `config.AUTH_MODE` | Backend | Gradio frontend |
+| --- | --- | --- |
+| `dev` (default) | Trusts every caller; every caller sees every document | Works |
+| `jwt` | Requires an Entra ID bearer token | Cannot work: it sends no token, so every chat would get a 401 |
+
+So the chart refuses `gradio.enabled` with `AUTH_MODE=jwt`. Run the frontend
+for internal use, in `dev` mode, or turn it off and let your own client call
+the API with tokens.
+
 ---
 
 ## Data and replicas
@@ -93,7 +115,12 @@ disk, in the backend's own process. That decides how the chart deploys it:
   upgrade.
 - **More replicas need a `ReadWriteMany` claim** (`persistence.accessModes`),
   so every replica mounts the same stores. The chart refuses
-  `api.replicaCount > 1` otherwise. Upgrades then roll.
+  `api.replicaCount > 1` otherwise. Upgrades then roll. **This setup is not
+  tested yet** (CI and the kind checks run one replica). `ReadWriteMany`
+  usually means NFS-like storage, where SQLite's file locking (`cdo.db`, the
+  keyword index) and Chroma's on-disk store are known to be unreliable. The
+  backend only reads them, which should be safe, but try it on your storage
+  before relying on it.
 - **The claim outlives the release.** `helm uninstall` keeps it
   (`persistence.keepOnUninstall`), and installing again under the same release
   name reuses it. Delete it yourself to drop the data.
@@ -139,7 +166,13 @@ command's arguments in `ingestion.args`.
 
 **Stop the backend first.** Chroma's on-disk store must not be written by one
 process while another has it open. Scaling the backend back up afterwards
-makes it open the updated store fresh:
+makes it open the updated store fresh.
+
+**The chatbot is down for the whole run.** A full sync can take hours. During
+that time the Gradio page still loads, but every question fails, because the
+backend has no pods. Plan the run for a quiet window, and use
+`ingestion.args` (e.g. `--limit`, `--category`) to keep it short where you
+can.
 
 ```bash
 kubectl -n chatbot scale deploy/chatbot-chatbotv2-api --replicas=0
@@ -153,6 +186,10 @@ kubectl -n chatbot scale deploy/chatbot-chatbotv2-api --replicas=1
 With a `ReadWriteOnce` claim, stopping the backend is also what lets the Job
 mount the volume on whichever node it lands. The Job does not retry
 (`backoffLimit: 0`): read its log, fix the cause, and create a new one.
+
+**Do not run `helm upgrade` (or `helm rollback`) while the Job runs.** Either
+one sets the backend back to `api.replicaCount` replicas, which then open the
+store the Job is still writing, or wait for a volume it still holds.
 
 ---
 
@@ -181,9 +218,19 @@ ingress:
         - chatbot.example.com
 ```
 
-Expose the API only with `config.AUTH_MODE: jwt`. In the default `dev` mode it
-trusts any caller. Set `gradio.enabled: false` for deployments where another
-client (a portal, a proxy) talks to the API.
+**The Gradio frontend has no login.** It only works in `dev` mode (see
+[Authentication and the Gradio frontend](#authentication-and-the-gradio-frontend)),
+so whoever reaches it can query every document. Keep its host internal, or put
+authentication in front of it at the ingress: for example
+[oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/), or the
+ingress-nginx `nginx.ingress.kubernetes.io/auth-url` and `auth-signin`
+annotations. The install notes warn when the ingress routes to the frontend.
+
+**The API needs `AUTH_MODE=jwt` to be exposed.** In `dev` mode it trusts every
+caller, so the chart refuses an ingress path to `api` unless
+`config.AUTH_MODE` is `jwt`. Set `gradio.enabled: false` in that setup:
+[`ci/api-only-values.yaml`](../../charts/chatbotv2/ci/api-only-values.yaml) is
+an example.
 
 ---
 
@@ -232,6 +279,7 @@ tracing works the same way (`config.LANGFUSE_ENABLED`, keys in `secrets`).
 | --- | --- |
 | `helm install` fails with `... is required` / `... not both` | A required or contradictory value: the message names it |
 | Backend pod `Pending`, event `Multi-Attach error` or no volume | A `ReadWriteOnce` claim still attached elsewhere: an ingestion Job or a copy pod is still running |
+| Backend pod restarts while many chats run | The liveness probe gave up on `/health`, which waits for a free worker thread when the backend is busy. The defaults tolerate 5 minutes of that; raise `api.livenessProbe.failureThreshold` if your load needs more |
 | Gradio pod stays in `Init:0/1` | Its init container waits for the backend's `/health`: check the backend pod |
 | Backend log: `Vector store not found at data/chroma_docsvc_db` | The claim has no stores yet: see [Populating the stores](#populating-the-stores) |
 | Ingestion Job fails with `DocumentService credentials are not configured` | `DOCSVC_*` missing from `config`, or `DOCSVC_READ_CLIENT_SECRET` from `secrets` |

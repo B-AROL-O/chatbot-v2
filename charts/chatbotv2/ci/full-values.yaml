@@ -1,12 +1,10 @@
 ---
-# Every optional feature on, to render and validate them all.
+# Every optional feature on, with the Gradio frontend (AUTH_MODE=dev).
+# ci/api-only-values.yaml covers the other shape: AUTH_MODE=jwt, no frontend.
 llm:
   baseUrl: http://llm.invalid/v1
   model: test-model
 config:
-  AUTH_MODE: jwt
-  JWT_AUDIENCE: api://test
-  JWT_TENANT_ID: 00000000-0000-0000-0000-000000000000
   RETRIEVAL_WARMUP: "on"
   CHAT_TOOL_CONCURRENCY: 4
   REQUIRE_SCOPE: true
@@ -63,15 +61,9 @@ ingress:
         - path: /
           pathType: Prefix
           backend: gradio
-    - host: api.chatbot.example.com
-      paths:
-        - path: /
-          pathType: Prefix
-          backend: api
   tls:
     - secretName: chatbot-tls
       hosts:
         - chatbot.example.com
-        - api.chatbot.example.com
 imagePullSecrets:
   - name: regcred

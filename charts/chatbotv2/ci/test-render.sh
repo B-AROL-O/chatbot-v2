@@ -67,6 +67,11 @@ expect_error "unknown ingress backend" 'backend must be gradio or api, not "web"
   --set 'ingress.hosts[0].paths[0].path=/' --set 'ingress.hosts[0].paths[0].backend=web'
 expect_error "ingress to a disabled gradio" "gradio.enabled is false" \
   -f "$MIN" --set gradio.enabled=false --set ingress.enabled=true
+expect_error "gradio with AUTH_MODE=jwt" "the Gradio frontend sends no bearer token" \
+  -f "$MIN" --set config.AUTH_MODE=jwt
+expect_error "ingress to the api in dev mode (default)" 'routes to the api, but config.AUTH_MODE is "dev"' \
+  -f "$MIN" --set ingress.enabled=true --set 'ingress.hosts[0].host=h' \
+  --set 'ingress.hosts[0].paths[0].path=/' --set 'ingress.hosts[0].paths[0].backend=api'
 
 echo "== defaults (minimal values)"
 out="$(render -f "$MIN")"
@@ -99,6 +104,17 @@ expect_match "extra volume mounted in the backend" "mountPath: /etc/otlp-tls" "$
 expect_match "prompt file points at the mounted prompt" \
   'DOCUMENTS_SYSTEM_PROMPT_FILE: "/etc/chatbotv2/prompt/documents.txt"' "$configmaps"
 expect_match "ingestion is a suspended CronJob" "suspend: true" "$out"
+
+echo "== api only, AUTH_MODE=jwt"
+out="$(render -f "$CHART/ci/api-only-values.yaml")"
+expect_no_match "no frontend" "app.kubernetes.io/component: gradio" "$out"
+expect_match "ingress routes to the api" "name: t-chatbotv2-api" "$out"
+notes="$(helm install t "$CHART" --dry-run=client -f "$FULL" 2>&1)"
+expect_match "install notes warn about the unauthenticated frontend" "has no login" "$notes"
+notes="$(helm install t "$CHART" --dry-run=client -f "$CHART/ci/api-only-values.yaml" 2>&1)"
+expect_no_match "no such warning without a frontend" "has no login" "$notes"
+liveness="$(helm template t "$CHART" -f "$MIN" --show-only templates/api-deployment.yaml | grep -A6 'livenessProbe:')"
+expect_match "liveness tolerates a busy backend" "failureThreshold: 10" "$liveness"
 
 echo "== existingSecret"
 out="$(render -f "$MIN" --set existingSecret=my-secrets)"

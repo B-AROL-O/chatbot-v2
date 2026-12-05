@@ -62,15 +62,12 @@ spec:
             httpGet:
               path: /health
               port: http
-            periodSeconds: 10
-            timeoutSeconds: 5
+            {{- toYaml .Values.api.readinessProbe | nindent 12 }}
           livenessProbe:
             httpGet:
               path: /health
               port: http
-            periodSeconds: 30
-            timeoutSeconds: 5
-            failureThreshold: 3
+            {{- toYaml .Values.api.livenessProbe | nindent 12 }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           volumeMounts:

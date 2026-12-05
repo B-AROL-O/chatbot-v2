@@ -12,6 +12,14 @@ Through the ingress:
   http{{ if $.Values.ingress.tls }}s{{ end }}://{{ $host }}{{ .path }}  -> {{ .backend }}
 {{- end }}
 {{- end }}
+{{- $toGradio := false }}
+{{- range .Values.ingress.hosts }}{{ range .paths }}{{ if eq .backend "gradio" }}{{ $toGradio = true }}{{ end }}{{ end }}{{ end }}
+{{- if $toGradio }}
+
+WARNING: the ingress routes to the Gradio frontend, which has no login: anyone
+who reaches it can query every document. Keep the host internal, or put
+authentication in front of it at the ingress (see the deployment guide).
+{{- end }}
 {{- else }}
 {{- if .Values.gradio.enabled }}
 

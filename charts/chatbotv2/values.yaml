@@ -22,8 +22,9 @@ llm:
   model: ""
 
 # Any other non-secret setting from .env.example, as environment variables of
-# the backend and the ingestion job. Values must be strings: quote numbers and
-# booleans. Secret settings are refused here; put them in `secrets`.
+# the backend and the ingestion job. Numbers and booleans may stay unquoted:
+# the chart turns every value into a string. Secret settings are refused here;
+# put them in `secrets`.
 config: {}
 #  AUTH_MODE: jwt
 #  JWT_AUDIENCE: api://my-app
@@ -98,10 +99,22 @@ api:
   #  - name: otlp-tls
   #    mountPath: /etc/otlp-tls
   #    readOnly: true
+  # Probes on /health. /health shares the backend's worker threads with the
+  # chats: with ~60 streamed chats waiting on a slow LLM it took 20-30 s to
+  # answer. The liveness probe tolerates that for 5 minutes, so load alone
+  # never restarts the pod and cuts its open streams.
   # Time allowed for the first /health answer: period x failures.
   startupProbe:
     periodSeconds: 10
     failureThreshold: 30
+  readinessProbe:
+    periodSeconds: 10
+    timeoutSeconds: 10
+    failureThreshold: 6
+  livenessProbe:
+    periodSeconds: 30
+    timeoutSeconds: 10
+    failureThreshold: 10
 
 # --- Frontend (Gradio, :7860) ------------------------------------------------
 
@@ -142,6 +155,10 @@ ingestion:
 
 # --- Exposure ----------------------------------------------------------------
 
+# WARNING: the Gradio frontend has no login. It only works with AUTH_MODE=dev,
+# where every caller sees every document. Route a public host to `gradio` only
+# behind authentication at the ingress (e.g. oauth2-proxy, or the ingress-nginx
+# auth-url / auth-signin annotations). Routing to `api` requires AUTH_MODE=jwt.
 ingress:
   enabled: false
   className: ""
