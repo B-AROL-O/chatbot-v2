@@ -324,3 +324,19 @@ def test_parse_only_with_an_empty_file_is_a_no_match_error(dataset, tmp_path):
 
     with pytest.raises(NoMatchError):
         parse_only(f"@{ids}", dataset.items)
+
+
+def test_rubric_judge_required_column_is_read(tmp_path):
+    """``judge_required`` is optional, and only truthy cells set it."""
+    source = REPO_ROOT / "tests" / "fixtures" / "eval" / "fixture-alpha-domande.csv"
+    (tmp_path / "fixture-alpha-domande.csv").write_bytes(source.read_bytes())
+    (tmp_path / "fixture-legenda.csv").write_bytes((source.parent / "fixture-legenda.csv").read_bytes())
+    (tmp_path / "derived").mkdir()
+    (tmp_path / "derived" / "fixture-alpha-rubric.csv").write_text(
+        "ID,required,forbidden,note,judge_required\nQ28,orientatore,,n,yes\nQ26,cartuccia,,n,\n",
+        encoding="utf-8",
+    )
+    items = {item.id: item for item in load_dataset(tmp_path / "fixture-alpha-domande.csv").items}
+    assert items["Q28"].judge_required
+    assert not items["Q26"].judge_required
+    assert not items["Q01"].judge_required

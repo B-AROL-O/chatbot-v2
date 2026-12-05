@@ -111,6 +111,10 @@ CHAT_TOOL_CONCURRENCY = _get_positive_int("CHAT_TOOL_CONCURRENCY", DEFAULT_TOOL_
 AUTH_MODE = os.environ.get("AUTH_MODE", "dev")
 JWT_TENANT_ID = os.environ.get("JWT_TENANT_ID", "")
 JWT_AUDIENCE = os.environ.get("JWT_AUDIENCE", "")
+# A chat request without a `scope` sees no documents (documents domain) when true. Off by
+# default, so clients that send no scope (the Gradio frontend, the eval runner) keep
+# searching the whole library; turn it on where a trusted client always sends one.
+REQUIRE_SCOPE = _get_bool("REQUIRE_SCOPE", "false")
 
 # --- ChromaDB collections --------------------------------------------------
 
@@ -123,6 +127,19 @@ CHROMA_DOCSVC_DIR = os.environ.get("CHROMA_DOCSVC_DIR", "data/chroma_docsvc_db")
 CHROMA_CDO_COLLECTION = os.environ.get("CHROMA_CDO_COLLECTION", "cdo_docs")
 CHROMA_MANUALS_COLLECTION = os.environ.get("CHROMA_MANUALS_COLLECTION", "manuals")
 CHROMA_DOCSVC_COLLECTION = os.environ.get("CHROMA_DOCSVC_COLLECTION", "docsvc")
+
+# --- Documents domain identity ----------------------------------------------
+
+# The documents domain is served under this key (the `domain` of POST /chat/message and
+# the eval runner's default), so a deployment over another kind of document can name it
+# for its content, e.g. "tsr". The built-in domain is the one registered as "documents".
+DOCUMENTS_DOMAIN_KEY = os.environ.get("DOCUMENTS_DOMAIN_KEY", "").strip() or "documents"
+# Title shown for it. Empty = "Document Library Assistant".
+DOCUMENTS_DOMAIN_TITLE = os.environ.get("DOCUMENTS_DOMAIN_TITLE", "").strip()
+# UTF-8 text file whose content replaces the built-in system prompt of the documents
+# domain. The backend still appends the machine-in-scope paragraph to it on every
+# request. Empty = the built-in prompt. A missing file stops the backend at startup.
+DOCUMENTS_SYSTEM_PROMPT_FILE = os.environ.get("DOCUMENTS_SYSTEM_PROMPT_FILE", "").strip()
 
 # --- Retrieval (documents domain) -------------------------------------------
 

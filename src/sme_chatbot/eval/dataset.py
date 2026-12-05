@@ -110,6 +110,9 @@ def parse_pages(raw: str) -> frozenset[int]:
     return frozenset(pages)
 
 
+_TRUTHY = frozenset({"1", "true", "yes", "y", "si", "s", "x"})
+
+
 def _split_patterns(raw: str) -> list[str]:
     """Split a rubric cell on ``|`` into individual patterns."""
     return [p.strip() for p in (raw or "").split("|") if p.strip()]
@@ -144,6 +147,9 @@ class EvalItem:
     required: tuple[str, ...] = ()
     forbidden: tuple[str, ...] = ()
     rubric_note: str = ""
+    # The rubric cannot judge this item (an ordered cycle, a prose explanation):
+    # without a judge verdict it stays ``?``.
+    judge_required: bool = False
 
     @property
     def gold_document(self) -> str:
@@ -176,6 +182,22 @@ class EvalItem:
             return True
         units = [a.unit for a in self.value_anchors if a.unit is not None]
         return len(units) != len(set(units))
+
+    @property
+    def is_scorable(self) -> bool:
+        """Can *some* check decide this item - anchors, a behavioural expectation, or the judge?
+
+        ``False`` is exactly the set ``roll_up`` answers ``?`` for on every run
+        unless a judge is added: nothing to match and nothing to judge against
+        a rubric. The CLI warns about these; a golden-set test fails.
+        """
+        return bool(
+            self.anchors
+            or self.expects_refusal
+            or self.expects_premise_correction
+            or self.requires_qualification
+            or self.judge_required
+        )
 
     @property
     def numeric_id(self) -> int:
@@ -260,6 +282,7 @@ def load_rubric(path: Path) -> dict[str, dict[str, str]]:
                 "required": (row.get(lookup.get("required", ""), "") or "").strip(),
                 "forbidden": (row.get(lookup.get("forbidden", ""), "") or "").strip(),
                 "note": (row.get(lookup.get("note", ""), "") or "").strip(),
+                "judge_required": (row.get(lookup.get("judge_required", ""), "") or "").strip(),
             }
     return rubric
 
@@ -305,6 +328,7 @@ def _build_item(row: dict[str, str], get: dict[str, str], rubric: dict[str, dict
         required=tuple(_split_patterns(entry.get("required", ""))),
         forbidden=tuple(_split_patterns(entry.get("forbidden", ""))),
         rubric_note=entry.get("note", ""),
+        judge_required=entry.get("judge_required", "").lower() in _TRUTHY,
     )
 
 

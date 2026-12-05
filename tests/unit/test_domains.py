@@ -9,7 +9,7 @@ from sme_chatbot.core.events import RequestIdentity
 
 
 def test_documents_domain_states_the_resolved_serial_and_defaults_it(monkeypatch):
-    monkeypatch.setattr(domains, "resolve_serial", lambda message, history=None: "90001")
+    monkeypatch.setattr(domains, "resolve_serial", lambda message, history=None, permitted_serials=None: "90001")
     calls = []
     from sme_chatbot.tools import docsvc_rag
 
@@ -26,19 +26,78 @@ def test_documents_domain_states_the_resolved_serial_and_defaults_it(monkeypatch
 
 
 def test_documents_domain_without_a_serial_says_so(monkeypatch):
-    monkeypatch.setattr(domains, "resolve_serial", lambda message, history=None: None)
+    monkeypatch.setattr(domains, "resolve_serial", lambda message, history=None, permitted_serials=None: None)
     domain = domains.documents_domain_for(RequestIdentity(), "Qual è la coppia di una vite M12?")
     assert domain.system_prompt.startswith(domains.DOCUMENTS_SYSTEM_PROMPT)
     assert "No machine serial number" in domain.system_prompt
     assert domains.DOMAINS["documents"].system_prompt == domains.DOCUMENTS_SYSTEM_PROMPT
 
 
+def test_documents_domain_resolves_the_serial_within_the_scope(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        domains, "resolve_serial", lambda message, history=None, permitted_serials=None: seen.append(permitted_serials)
+    )
+    domains.documents_domain_for(RequestIdentity(permitted_serials=["90001"]), "Quanto pesa?")
+    domains.documents_domain_for(RequestIdentity(), "Quanto pesa?")
+    assert seen == [["90001"], None]
+
+
+def test_documents_domain_notes_a_serial_the_scope_dropped(monkeypatch):
+    """The note is the same for any dropped candidate, so it cannot be used to probe for machines."""
+    monkeypatch.setattr(domains, "resolve_serial", lambda message, history=None, permitted_serials=None: "90001")
+    scoped = RequestIdentity(permitted_serials=["90001"])
+    notes = []
+    for message in ("e la M04242?", "e la M09999?"):
+        prompt = domains.documents_domain_for(scoped, message).system_prompt
+        notes.append(prompt.split("The latest message also names ")[1].replace(message[-6:-1], "X"))
+        assert "matricola 90001" in prompt  # the earlier machine stays bound
+    assert notes[0] == notes[1]
+    assert "also names" not in domains.documents_domain_for(scoped, "e la 90001?").system_prompt
+    assert "also names" not in domains.documents_domain_for(RequestIdentity(), "e la M04242?").system_prompt
+
+
 def test_documents_domain_defines_a_pre_search_only_with_a_serial(monkeypatch):
     # Without a machine in scope the prompt says "do not search yet"
-    monkeypatch.setattr(domains, "resolve_serial", lambda message, history=None: "90001")
+    monkeypatch.setattr(domains, "resolve_serial", lambda message, history=None, permitted_serials=None: "90001")
     assert domains.documents_domain_for(RequestIdentity(), "Quanto pesa la 90001?").pre_search == (
         "search_documents",
         {"query": "Quanto pesa la 90001?"},
     )
-    monkeypatch.setattr(domains, "resolve_serial", lambda message, history=None: None)
+    monkeypatch.setattr(domains, "resolve_serial", lambda message, history=None, permitted_serials=None: None)
     assert domains.documents_domain_for(RequestIdentity(), "Quanto pesa?").pre_search is None
+
+
+def test_build_documents_domain_defaults():
+    domain = domains.build_documents_domain("documents")
+    assert domain.key == "documents"
+    assert domain.title == "Document Library Assistant"
+    assert domain.system_prompt == domains.DOCUMENTS_SYSTEM_PROMPT
+
+
+def test_build_documents_domain_takes_key_title_and_prompt_file(tmp_path):
+    prompt = tmp_path / "tsr.md"
+    prompt.write_text("You answer from service reports.\n", encoding="utf-8")
+    domain = domains.build_documents_domain("tsr", "TSR Assistant", str(prompt))
+    assert (domain.key, domain.title) == ("tsr", "TSR Assistant")
+    assert domain.system_prompt == "You answer from service reports."
+
+
+def test_build_documents_domain_rejects_an_empty_prompt_file(tmp_path):
+    import pytest
+
+    prompt = tmp_path / "empty.md"
+    prompt.write_text("\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="empty"):
+        domains.build_documents_domain("tsr", prompt_file=str(prompt))
+
+
+def test_documents_domain_for_follows_the_configured_key(monkeypatch):
+    from sme_chatbot import config
+
+    monkeypatch.setattr(config, "DOCUMENTS_DOMAIN_KEY", "tsr")
+    monkeypatch.setitem(domains.DOMAINS, "tsr", domains.build_documents_domain("tsr", "TSR"))
+    monkeypatch.setattr(domains, "resolve_serial", lambda message, history=None, permitted_serials=None: None)
+    domain = domains.documents_domain_for(RequestIdentity(), "Quanto pesa?")
+    assert domain.key == "tsr"
+    assert domain.title == "TSR"

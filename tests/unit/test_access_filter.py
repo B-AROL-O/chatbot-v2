@@ -297,3 +297,63 @@ def test_language_combines_with_other_filters_under_and():
     identity = RequestIdentity()
     where = build_where(identity, serial="90001", language="it")
     assert where == {"$and": [{"serial": "90001"}, {"language": {"$in": ["IT", "it"]}}]}
+
+
+# ---------------------------------------------------------------------------
+# permitted_serials: the machines the request's scope names (exact, any case,
+# fail closed)
+# ---------------------------------------------------------------------------
+
+
+def test_permitted_serials_none_adds_no_clause():
+    assert build_where(RequestIdentity(permitted_serials=None)) is None
+    assert build_where(RequestIdentity(permitted_serials=None), serial="91123") == {"serial": "91123"}
+
+
+def test_permitted_serials_become_one_lowercased_in_clause():
+    identity = RequestIdentity(permitted_serials=["91123", "M04242", "m04242"])
+    assert build_where(identity) == {"serial": {"$in": ["91123", "m04242"]}}
+
+
+def test_a_single_permitted_serial_is_a_plain_equality_clause():
+    identity = RequestIdentity(permitted_serials=["M04242"])
+    assert build_where(identity) == {"serial": "m04242"}
+
+
+def test_empty_permitted_serials_match_nothing():
+    assert build_where(RequestIdentity(permitted_serials=[])) == {"serial": {"$in": [_SENTINEL]}}
+
+
+def test_permitted_serials_are_not_normalised_beyond_case():
+    """No trimming, prefix or leading-zero rules, so two machines never merge.
+
+    The matching rule is documented in docs/procedures/api-reference.md, "Request scope".
+    """
+    identity = RequestIdentity(permitted_serials=[" 91123", "04242", "M4242"])
+    assert build_where(identity) == {"serial": {"$in": [" 91123", "04242", "m4242"]}}
+
+
+def test_a_serial_filter_inside_the_scope_narrows_to_that_machine():
+    identity = RequestIdentity(permitted_serials=["91123", "M04242"])
+    assert build_where(identity, serial="m04242") == {"serial": "m04242"}
+
+
+def test_a_serial_filter_outside_the_scope_matches_nothing():
+    identity = RequestIdentity(permitted_serials=["91123"])
+    assert build_where(identity, serial="91999") == {"serial": {"$in": [_SENTINEL]}}
+
+
+def test_a_serial_filter_cannot_widen_an_empty_scope():
+    identity = RequestIdentity(permitted_serials=[])
+    assert build_where(identity, serial="91123") == {"serial": {"$in": [_SENTINEL]}}
+
+
+def test_permitted_serials_combine_with_other_restrictions_under_and():
+    identity = RequestIdentity(permitted_document_ids=["doc-A"], permitted_serials=["91123", "91999"])
+    assert build_where(identity, category="Manual") == {
+        "$and": [
+            {"document_id": {"$in": ["doc-A"]}},
+            {"category": "manual"},
+            {"serial": {"$in": ["91123", "91999"]}},
+        ]
+    }

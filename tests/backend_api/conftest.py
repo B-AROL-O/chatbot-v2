@@ -84,6 +84,7 @@ def _clean_config(monkeypatch):
     monkeypatch.setattr(config, "CHAT_TOOL_CONCURRENCY", 4, raising=False)
     monkeypatch.setattr(config, "JWT_TENANT_ID", "test-tenant-id", raising=False)
     monkeypatch.setattr(config, "JWT_AUDIENCE", "test-audience", raising=False)
+    monkeypatch.setattr(config, "REQUIRE_SCOPE", False, raising=False)
     monkeypatch.setattr(config, "LANGFUSE_ENABLED", False, raising=False)
     monkeypatch.setattr(config, "LANGFUSE_BASE_URL", "", raising=False)
     monkeypatch.setattr(config, "LANGFUSE_PUBLIC_KEY", "", raising=False)

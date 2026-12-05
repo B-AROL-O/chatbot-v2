@@ -573,7 +573,9 @@ def render_report_md(
     add(
         "Verdicts use the golden set's own vocabulary (`legenda`): **S** correct, "
         "**P** partial, **N** wrong — plus **?** *undetermined* and **ERROR** "
-        "(transport failure), which the workbook does not have."
+        "(transport failure), which the workbook does not have. A `?` is either an "
+        "item with nothing checkable, or one the rubric marks `judge_required` (an "
+        "ordered cycle, a prose explanation) that only `--judge` can score."
     )
     add("")
     for limitation in LIMITATIONS:

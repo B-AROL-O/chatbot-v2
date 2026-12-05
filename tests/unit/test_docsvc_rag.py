@@ -456,6 +456,39 @@ def test_lexical_path_never_returns_a_chunk_outside_identity(docsvc_rag_module, 
     assert all(r["document_id"] == "m" for r in res["results"])
 
 
+def test_a_search_logs_the_number_of_permitted_machines_not_the_list(docsvc_rag_module, monkeypatch, caplog):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_MANUAL_CHUNKS)
+    machines = [f"9{i:04d}" for i in range(500)]
+    with caplog.at_level("INFO", logger=docsvc_rag_module.logger.name):
+        docsvc_rag_module.search_documents("produzione", identity=RequestIdentity(permitted_serials=machines))
+    assert "permitted_serials=500" in caplog.text
+    assert "90123" not in caplog.text
+
+
+def test_permitted_serials_keep_other_machines_out_of_both_retrieval_paths(docsvc_rag_module, monkeypatch):
+    """The scope's machine list filters the dense query and the lexical re-fetch alike,
+    and the model's own serial argument can narrow it but never widen it."""
+    other = ("o::v1::p18::c0", "4.3 DATI TECNICI PRODUZIONE NOMINALE altra macchina", _manual_meta(
+        "o", 18, serial="m04242", filename="M04242_manual_IT.pdf"
+    ))
+    chunks = _MANUAL_CHUNKS + [other]
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=chunks)
+    _build_lexical(docsvc_rag_module, chunks)
+    search = docsvc_rag_module.search_documents
+
+    mine = RequestIdentity(permitted_serials=["90001"])
+    res = search("produzione nominale", n_results=20, identity=mine)
+    assert res["results"]
+    assert {r["document_id"] for r in res["results"]} == {"m"}
+    assert search("produzione nominale", n_results=20, identity=mine, serial="M04242")["results"] == []
+
+    theirs = RequestIdentity(permitted_serials=["M04242"])
+    assert {r["document_id"] for r in search("produzione nominale", n_results=20, identity=theirs)["results"]} == {"o"}
+
+    nothing = RequestIdentity(permitted_serials=[])
+    assert search("produzione nominale", n_results=20, identity=nothing)["results"] == []
+
+
 def test_dense_mode_ignores_the_lexical_index(docsvc_rag_module, monkeypatch):
     _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_MANUAL_CHUNKS)
     _build_lexical(docsvc_rag_module, _MANUAL_CHUNKS)
@@ -495,6 +528,13 @@ def test_read_pages_respects_identity(docsvc_rag_module, monkeypatch):
         "90001_manual_IT.pdf", [18], identity=RequestIdentity(permitted_document_ids=["other"])
     )
     assert res["results"] == []
+
+
+def test_read_pages_respects_permitted_serials(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_MANUAL_CHUNKS)
+    read = docsvc_rag_module.read_pages
+    assert read("90001_manual_IT.pdf", [18], identity=RequestIdentity(permitted_serials=["91123"]))["results"] == []
+    assert read("90001_manual_IT.pdf", [18], identity=RequestIdentity(permitted_serials=["90001"]))["results"]
 
 
 def test_read_pages_caps_the_number_of_pages(docsvc_rag_module, monkeypatch):
@@ -545,6 +585,38 @@ def test_resolve_serial_only_accepts_serials_the_library_knows(docsvc_rag_module
     assert docsvc_rag_module.resolve_serial("e il peso?", history) == "90001"
 
 
+def test_a_stray_number_does_not_unbind_the_machine_of_an_earlier_turn(docsvc_rag_module, monkeypatch):
+    """Quantities and part codes match the serial regex: "e dopo 10000 cicli?" must keep 91123."""
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_serial_chunks("91123", "m04242"))
+    history = [{"role": "user", "content": "la 91123 quanto pesa?"}, {"role": "assistant", "content": "1200 kg"}]
+    resolve = docsvc_rag_module.resolve_serial
+    scope = ["91123"]
+    for noise in ("e dopo 10000 cicli?", "a 36000 bottiglie/ora", "il codice ricambio 45123", "fusibile da 100A"):
+        assert resolve(noise, history, permitted_serials=scope) == "91123", noise
+    assert resolve("e la potenza?", history, permitted_serials=scope) == "91123"
+    assert resolve("e dopo 10000 cicli?", history, permitted_serials=scope) == "91123"  # still, a turn later
+
+
+def test_an_out_of_scope_machine_is_reported_without_a_library_lookup(docsvc_rag_module, monkeypatch):
+    """"e la M04242?" after "la 91123 quanto pesa?": 91123 stays bound, and the caller is told the
+    message named M04242 — whether or not the library has it (no lookup, nothing to probe)."""
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_serial_chunks("91123", "m04242"))
+    monkeypatch.setattr(docsvc_rag_module, "_is_known_serial", lambda s: pytest.fail("looked up " + s))
+    out = docsvc_rag_module.out_of_scope_serials
+    assert out("e la M04242?", ["91123"]) == ["M04242"]
+    assert out("e la M09999?", ["91123"]) == ["M09999"]
+    assert out("e la M04242?", ["91123", "m04242"]) == []
+    assert out("e la 91123?", ["91123"]) == []
+    assert out("e la M04242?", None) == []
+
+
+def test_resolve_serial_with_a_scope_ignores_an_out_of_scope_serial(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_serial_chunks("91123", "m04242"))
+    resolve = docsvc_rag_module.resolve_serial
+    assert resolve("e la M04242?", None, permitted_serials=["91123"]) is None
+    assert resolve("e la M04242?", None, permitted_serials=["91123", "M04242"]) == "M04242"
+
+
 def test_default_serial_fills_only_a_missing_serial(docsvc_rag_module, monkeypatch):
     calls = []
     monkeypatch.setitem(
@@ -579,6 +651,22 @@ def test_resolve_serial_drops_alphanumeric_candidates_the_library_does_not_know(
 
     assert docsvc_rag_module.resolve_serial("la M99999 o la 604A?") is None
     assert docsvc_rag_module.resolve_serial("la 123B e la M99999") == "123B"
+
+
+def test_resolve_serial_ignores_serials_outside_the_scope_without_asking_the_library(
+    docsvc_rag_module, monkeypatch
+):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_serial_chunks("123b", "m0012345"))
+    looked_up = []
+    known = docsvc_rag_module._is_known_serial
+    monkeypatch.setattr(docsvc_rag_module, "_is_known_serial", lambda s: looked_up.append(s) or known(s))
+
+    resolve = docsvc_rag_module.resolve_serial
+    assert resolve("Qual è il livello sonoro della M0012345?", permitted_serials=["123b"]) is None
+    assert looked_up == []
+    assert resolve("confronta la 123B con la M0012345", permitted_serials=["123B"]) == "123B"
+    assert resolve("la 123B", permitted_serials=[]) is None
+    assert resolve("la 123B", permitted_serials=None) == "123B"
 
 
 def test_two_known_serials_in_one_message_are_still_ambiguous(docsvc_rag_module, monkeypatch):

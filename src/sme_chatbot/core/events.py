@@ -92,8 +92,14 @@ class RequestIdentity:
     directly. ``permitted_document_ids=None`` means unrestricted (this phase's
     default for both ``AUTH_MODE=dev`` and the stubbed ``AUTH_MODE=jwt`` claim
     mapping).
+
+    ``permitted_serials`` is the list of machines the caller may see, as the
+    request's ``scope.machines`` sent it (``None`` = no machine restriction).
+    Retrieval keeps only chunks whose ``serial`` tag equals one of them,
+    ignoring case; an empty list matches nothing.
     """
 
     user_id: str | None = None
     permitted_document_ids: list[str] | None = None
     scopes: dict[str, str] = field(default_factory=dict)
+    permitted_serials: list[str] | None = None

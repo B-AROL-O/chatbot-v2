@@ -190,7 +190,9 @@ reference: `.env.example`):
 | `LLM_MODEL` | Model name (default `gpt-6-luna`; e.g. `qwen3.6:35b`) |
 | `LLM_API` | `chat_completions` (default; `/v1/chat/completions`, needed for Ollama) or `responses` (`/v1/responses`, Azure OpenAI only). Set `responses` if Azure rejects tool calls with "Function tools with reasoning_effort are not supported ... in /v1/chat/completions". `LLM_SEED` is not sent on `responses` |
 | `AUTH_MODE` | `dev` (default, no token) or `jwt` (Entra ID bearer) — backend auth |
+| `REQUIRE_SCOPE` | `false` (default) or `true`. When `true`, a `POST /chat/message` without a `scope` sees no documents in the documents domain, instead of the whole library. Turn it on where a trusted client always sends the user's machines; leave it off for the Gradio frontend and the eval runner, which send no scope. See `docs/procedures/api-reference.md` |
 | `CHATBOT_API_URL` | Set automatically for `chatbot-gradio` in `docker-compose.yml` |
+| `GRADIO_TITLE` | Page heading of the Gradio frontend, also used as the backend's name in its description line. Default `SME Chatbot`; blank means the default. Read at startup |
 | `RETRIEVAL_WARMUP` | `off` (default), `on` or `full` — load the retrieval stores at startup instead of on the first request; see below |
 | `HF_TOKEN` | Hugging Face token (only needed if the embedding model is gated) |
 | `LOG_LEVEL` | Python log level — `INFO` (default) or `DEBUG`. `DEBUG` also logs each user message, answer and tool call (search queries, SQL); `INFO` never does |

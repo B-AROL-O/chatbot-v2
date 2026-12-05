@@ -147,3 +147,64 @@ def test_build_app_description_formats_any_version_string(monkeypatch, version):
     demo = build_app("http://backend")
 
     assert f"v{version}" in demo.description
+
+
+# ---------------------------------------------------------------------------
+# build_app title (GRADIO_TITLE)
+# ---------------------------------------------------------------------------
+
+
+def test_build_app_uses_the_given_title_in_heading_and_description(monkeypatch):
+    monkeypatch.setattr(
+        gradio_app.httpx,
+        "get",
+        _fake_get({"status": "ok", "domains": ["sample_manuals"], "version": "0.5.3"}),
+    )
+
+    demo = build_app("http://backend", title="Test Assistant")
+
+    assert demo.title == "Test Assistant"
+    assert demo.description.startswith("Client HTTP/SSE del backend Test Assistant (")
+    assert "SME Chatbot" not in demo.description
+
+
+def test_build_app_defaults_to_sme_chatbot(monkeypatch):
+    monkeypatch.setattr(
+        gradio_app.httpx, "get", _raising_get(httpx.ConnectError("refused"))
+    )
+
+    demo = build_app("http://backend", title=gradio_app.resolve_title(None))
+
+    assert demo.title == "SME Chatbot"
+    assert "del backend SME Chatbot (" in demo.description
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, "SME Chatbot"),
+        ("", "SME Chatbot"),
+        ("   ", "SME Chatbot"),
+        ("  Test Assistant  ", "Test Assistant"),
+    ],
+)
+def test_resolve_title(value, expected):
+    assert gradio_app.resolve_title(value) == expected
+
+
+def test_gradio_title_env_reaches_the_page(monkeypatch):
+    """End to end: the setting read at import is build_app's default title."""
+    import importlib
+
+    monkeypatch.setenv("GRADIO_TITLE", "  Test Assistant ")
+    try:
+        module = importlib.reload(gradio_app)
+        monkeypatch.setattr(
+            module.httpx, "get", _raising_get(httpx.ConnectError("refused"))
+        )
+        demo = module.build_app("http://backend")
+        assert module.GRADIO_TITLE == "Test Assistant"
+        assert demo.title == "Test Assistant"
+    finally:
+        monkeypatch.delenv("GRADIO_TITLE")
+        importlib.reload(gradio_app)
