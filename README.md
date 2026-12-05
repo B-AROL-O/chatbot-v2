@@ -7,6 +7,12 @@ document library — through one FastAPI backend and a thin Gradio frontend.
 
 See `AGENTS.md` for the full architecture/coding-conventions doc.
 
+**Container image:**
+[`ghcr.io/b-arol-o/chatbotv2`](https://github.com/B-AROL-O/chatbot-v2/pkgs/container/chatbotv2),
+public, for `linux/amd64` and `linux/arm64`. Each
+[release](https://github.com/B-AROL-O/chatbot-v2/releases) publishes a version
+tag (e.g. `2.1.0`) and moves `latest`.
+
 ## Architecture
 
 Two views of the system as it is today: the **runtime** path that answers a
@@ -238,12 +244,14 @@ DocumentService ingestion, eval, logging, log shipping) are documented in
 ## Docker Compose
 
 ```bash
-docker compose build
+docker compose pull        # the released image, ghcr.io/b-arol-o/chatbotv2:latest
 docker compose up          # chatbot-api on :8000, chatbot-gradio on :7860
 ```
 
-Both services build from the same multi-stage, `uv`-based, CPU-only
-`Dockerfile`; `chatbot-gradio` only overrides the run command. See
+Both services run the same image; `chatbot-gradio` only overrides the run
+command. Set `CHATBOT_IMAGE=ghcr.io/b-arol-o/chatbotv2:<version>` to pin a
+release, or run `docker compose build` to build the multi-stage, `uv`-based,
+CPU-only `Dockerfile` from your checkout instead. See
 [`docs/procedures/docker-deployment.md`](docs/procedures/docker-deployment.md) for the full
 walkthrough (build args, port conflicts, useful commands).
 

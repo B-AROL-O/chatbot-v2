@@ -3,7 +3,31 @@
 Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 [GitHub Releases page](https://github.com/B-AROL-O/chatbot-v2/releases).
 
-## Unreleased
+## 2.1.0 — 2026-12-05
+
+All new settings default to the 2.0.0 behaviour.
+
+- Configurable documents domain: `DOCUMENTS_DOMAIN_KEY`,
+  `DOCUMENTS_DOMAIN_TITLE` and `DOCUMENTS_SYSTEM_PROMPT_FILE` rename the domain
+  and replace its system prompt without a fork
+- Per-request machine scope: `POST /chat/message` accepts an optional
+  `scope: {"machines": [...]}` that restricts document retrieval to those
+  serials (case-insensitive, at most 10,000). Serials outside the scope are
+  never looked up, so a reply cannot reveal that another machine exists.
+  `REQUIRE_SCOPE=true` makes a request without a scope see no documents
+- `GRADIO_TITLE` sets the Gradio page title (default: "SME Chatbot")
+- Eval: rubric rows can set `judge_required`, and the CLI warns about items no
+  check can decide
+- Fix: streamed chat completions request token usage, so tracing records tokens
+  and cost
+- Fix: a stray number in a follow-up question (a quantity, a part code) no
+  longer unbinds the machine named earlier in the conversation
+- Fix (eval): a dashed range in an answer (`15–40 °C`, `1-2 mm`) is read as two
+  numbers
+- Dependency updates: openai 3.60.0, httpx 0.29.0, pymupdf 2.2,
+  sse-starlette 3.7.1
+
+## 2.0.0 — 2026-11-29
 
 First public release. Earlier versions were developed in a private repository,
 and their history is not carried over.
@@ -13,8 +37,7 @@ and their history is not carried over.
 - Three data domains: CDO records (read-only SQL + semantic search), machine
   manuals, and a DocumentService library with hybrid dense + BM25 retrieval and
   query-time access filtering
-- The documents domain's key, title and system prompt are configurable
-  (`DOCUMENTS_DOMAIN_KEY`, `DOCUMENTS_DOMAIN_TITLE`, `DOCUMENTS_SYSTEM_PROMPT_FILE`)
+- The tool calls of one round run concurrently (`CHAT_TOOL_CONCURRENCY`)
 - Automated eval runner (`sme-chatbot-eval`) and retrieval benchmark
   (`sme-chatbot-eval-retrieval`) for golden question sets
 - Docker images for `linux/amd64` and `linux/arm64`, with optional log shipping
