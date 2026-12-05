@@ -1,0 +1,110 @@
+---
+name: CI Helm chart
+
+# Lint, render-check and install the Helm chart on pull requests that touch
+# it, and on the default branch once they land.
+on:
+  push:
+    branches: [dev-v2, main]
+    paths:
+      - 'charts/**'
+      - '.github/workflows/ci-helm.yml'
+  pull_request:
+    branches: [dev-v2, main]
+    paths:
+      - 'charts/**'
+      - '.github/workflows/ci-helm.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-helm-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  HELM_VERSION: v4.3.2
+  KUBECONFORM_VERSION: v0.8.0
+  # Kubernetes version the rendered objects are validated against.
+  KUBERNETES_VERSION: 1.33.0
+  CHART: charts/chatbotv2
+
+jobs:
+  render:
+    name: Lint & render checks
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Helm
+        uses: azure/setup-helm@v5
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Install kubeconform (checksum-verified)
+        run: |
+          base="https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}"
+          curl -fsSLO "$base/kubeconform-linux-amd64.tar.gz"
+          curl -fsSL "$base/CHECKSUMS" | grep ' kubeconform-linux-amd64.tar.gz$' | sha256sum -c
+          tar -xzf kubeconform-linux-amd64.tar.gz kubeconform
+          sudo install kubeconform /usr/local/bin/
+
+      # helm lint reports a template's `fail` as info only, so the invalid
+      # values are checked by ci/test-render.sh, with helm template.
+      - name: helm lint
+        run: |
+          for values in "$CHART"/ci/*-values.yaml; do
+            helm lint --strict "$CHART" -f "$values"
+          done
+
+      - name: Validate the rendered objects (kubeconform)
+        run: |
+          for values in "$CHART"/ci/*-values.yaml; do
+            echo "== $values"
+            helm template ci "$CHART" -f "$values" \
+              | kubeconform -strict -summary -kubernetes-version "$KUBERNETES_VERSION"
+          done
+
+      - name: Render checks
+        run: |
+          "$CHART/ci/test-render.sh"
+
+  install:
+    name: Install on kind
+    needs: render
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Helm
+        uses: azure/setup-helm@v5
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Create kind cluster
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: chart-ci
+
+      # The chart's default image (its appVersion) from GHCR, with a dummy LLM
+      # endpoint: enough for both services to start and answer their probes.
+      - name: helm install
+        run: |
+          helm install ci "$CHART" -n chatbot --create-namespace \
+            -f "$CHART/ci/minimal-values.yaml" --wait --timeout 10m
+
+      - name: helm test
+        run: helm test ci -n chatbot --logs
+
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          kubectl -n chatbot get all,pvc,events
+          kubectl -n chatbot describe pods
+          kubectl -n chatbot logs -l app.kubernetes.io/instance=ci --all-containers --tail=100

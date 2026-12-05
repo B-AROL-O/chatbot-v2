@@ -3,6 +3,12 @@
 Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 [GitHub Releases page](https://github.com/B-AROL-O/chatbot-v2/releases).
 
+## Unreleased
+
+- Helm chart for Kubernetes in `charts/chatbotv2/`: the backend, the optional
+  Gradio frontend, settings and secrets, the data volume, on-demand ingestion
+  and an optional Ingress. See `docs/procedures/kubernetes-deployment.md`
+
 ## 2.1.0 — 2026-12-05
 
 All new settings default to the 2.0.0 behaviour.

@@ -1,0 +1,20 @@
+---
+apiVersion: v2
+name: chatbotv2
+description: >-
+  SME Chatbot v2 on Kubernetes - the FastAPI backend, the optional Gradio
+  frontend, and the data volume their stores live on
+type: application
+# The chart's own version. Bump it on any change under charts/chatbotv2/.
+version: 0.1.0
+# The release the chart deploys by default (image.tag falls back to it).
+# Keep it equal to the latest chatbotv2/v* release.
+appVersion: "2.1.0"
+home: https://github.com/B-AROL-O/chatbot-v2
+sources:
+  - https://github.com/B-AROL-O/chatbot-v2
+keywords:
+  - chatbot
+  - rag
+  - fastapi
+  - gradio

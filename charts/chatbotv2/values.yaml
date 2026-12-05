@@ -1,0 +1,187 @@
+---
+# Default values for the chatbotv2 chart.
+# Install guide and the full reference: docs/procedures/kubernetes-deployment.md
+
+image:
+  repository: ghcr.io/b-arol-o/chatbotv2
+  # Empty = the chart's appVersion, i.e. the release this chart version ships.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# --- Backend settings --------------------------------------------------------
+
+llm:
+  # Required. OpenAI-compatible endpoint (LLM_BASE_URL), e.g.
+  # https://your-llm-endpoint/api/v1 or http://ollama:11434/v1
+  baseUrl: ""
+  # Required. Model served at baseUrl (LLM_MODEL).
+  model: ""
+
+# Any other non-secret setting from .env.example, as environment variables of
+# the backend and the ingestion job. Values must be strings: quote numbers and
+# booleans. Secret settings are refused here; put them in `secrets`.
+config: {}
+#  AUTH_MODE: jwt
+#  JWT_AUDIENCE: api://my-app
+#  JWT_TENANT_ID: 00000000-0000-0000-0000-000000000000
+#  RETRIEVAL_WARMUP: "on"
+#  LOG_LEVEL: INFO
+#  OTEL_METRICS_ENABLED: "true"
+#  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.monitoring:4318
+
+# Secret settings (LLM_API_TOKEN, DOCSVC_READ_CLIENT_SECRET,
+# LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, HF_TOKEN, and the OTLP exporter's
+# OTEL_EXPORTER_OTLP_HEADERS / _METRICS_HEADERS / _LOGS_HEADERS, which carry
+# the collector's credentials). Either the chart creates
+# a Secret from `secrets`, or `existingSecret` names one you manage, holding
+# the same keys. Not both.
+secrets: {}
+#  LLM_API_TOKEN: changeme
+existingSecret: ""
+
+documentsDomain:
+  # System prompt of the documents domain. When set, it is mounted as a file
+  # and DOCUMENTS_SYSTEM_PROMPT_FILE points at it. Rename the domain with
+  # DOCUMENTS_DOMAIN_KEY / DOCUMENTS_DOMAIN_TITLE in `config`.
+  systemPrompt: ""
+
+# --- Data --------------------------------------------------------------------
+
+# /app/data: the SQLite database and the Chroma stores, read by the backend
+# and written by ingestion.
+persistence:
+  # false = an emptyDir, lost with the pod. For a first look only.
+  enabled: true
+  # Use a claim you created instead of the chart's own.
+  existingClaim: ""
+  # Empty = the cluster's default StorageClass.
+  storageClass: ""
+  # ReadWriteMany is required for api.replicaCount > 1. Declare it here also
+  # when existingClaim is set: the chart cannot read the claim's access modes.
+  accessModes:
+    - ReadWriteOnce
+  size: 20Gi
+  # Keep the claim (and its data) on `helm uninstall`.
+  keepOnUninstall: true
+
+# --- Backend (FastAPI, :8000) ------------------------------------------------
+
+api:
+  # Above 1 requires persistence.accessModes to include ReadWriteMany: the
+  # stores are files on disk, one copy per volume.
+  replicaCount: 1
+  service:
+    type: ClusterIP
+    port: 8000
+  resources: {}
+  #  requests:
+  #    cpu: "1"
+  #    memory: 4Gi
+  #  limits:
+  #    memory: 16Gi
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  # Extra volumes for the backend, e.g. the CA bundle or client certificate
+  # that OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE & co. point at.
+  extraVolumes: []
+  #  - name: otlp-tls
+  #    secret:
+  #      secretName: otlp-client-tls
+  extraVolumeMounts: []
+  #  - name: otlp-tls
+  #    mountPath: /etc/otlp-tls
+  #    readOnly: true
+  # Time allowed for the first /health answer: period x failures.
+  startupProbe:
+    periodSeconds: 10
+    failureThreshold: 30
+
+# --- Frontend (Gradio, :7860) ------------------------------------------------
+
+gradio:
+  enabled: true
+  replicaCount: 1
+  # Page heading (GRADIO_TITLE). Empty = "SME Chatbot".
+  title: ""
+  # Sent as X-User-Id on every chat request (GRADIO_USER_ID).
+  userId: ""
+  # Other frontend settings, as environment variables. The backend URL, the
+  # server address and CHATBOT_SHARE are set by the chart.
+  config: {}
+  service:
+    type: ClusterIP
+    port: 7860
+  resources: {}
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# --- DocumentService ingestion ------------------------------------------------
+
+# A suspended CronJob that never runs on its own: it is the template for a
+# one-off Job. Scale the backend to 0 before running it, because Chroma's
+# on-disk store must not be written while the backend has it open. See
+# docs/procedures/kubernetes-deployment.md "Ingesting documents".
+ingestion:
+  enabled: false
+  # Arguments of sme-ingest-docsvc, e.g. ["--limit", "5"].
+  args: []
+  resources: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# --- Exposure ----------------------------------------------------------------
+
+ingress:
+  enabled: false
+  className: ""
+  # Gradio streams answers: on ingress-nginx, raise the read timeout, e.g.
+  #  nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
+  annotations: {}
+  hosts:
+    - host: chatbot.example.com
+      paths:
+        # backend: gradio or api
+        - path: /
+          pathType: Prefix
+          backend: gradio
+  tls: []
+  #  - secretName: chatbot-tls
+  #    hosts:
+  #      - chatbot.example.com
+
+# --- Pod defaults ------------------------------------------------------------
+
+serviceAccount:
+  create: true
+  # Empty = the release's full name.
+  name: ""
+  annotations: {}
+
+# The image runs as the unprivileged user app, uid/gid 1000. fsGroup makes the
+# data volume writable by it without a manual chown.
+podSecurityContext:
+  runAsUser: 1000
+  runAsGroup: 1000
+  runAsNonRoot: true
+  fsGroup: 1000
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL

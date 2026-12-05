@@ -1,0 +1,28 @@
+{{- include "chatbotv2.validate" . -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "chatbotv2.fullname" . }}-config
+  labels:
+    {{- include "chatbotv2.labels" . | nindent 4 }}
+data:
+  LLM_BASE_URL: {{ .Values.llm.baseUrl | quote }}
+  LLM_MODEL: {{ .Values.llm.model | quote }}
+  {{- if .Values.documentsDomain.systemPrompt }}
+  DOCUMENTS_SYSTEM_PROMPT_FILE: {{ include "chatbotv2.promptPath" . | quote }}
+  {{- end }}
+  {{- range $key, $value := .Values.config }}
+  {{ $key }}: {{ $value | toString | quote }}
+  {{- end }}
+{{- if .Values.documentsDomain.systemPrompt }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "chatbotv2.fullname" . }}-prompt
+  labels:
+    {{- include "chatbotv2.labels" . | nindent 4 }}
+data:
+  documents.txt: |-
+    {{- .Values.documentsDomain.systemPrompt | nindent 4 }}
+{{- end }}

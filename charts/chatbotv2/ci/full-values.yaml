@@ -1,0 +1,77 @@
+---
+# Every optional feature on, to render and validate them all.
+llm:
+  baseUrl: http://llm.invalid/v1
+  model: test-model
+config:
+  AUTH_MODE: jwt
+  JWT_AUDIENCE: api://test
+  JWT_TENANT_ID: 00000000-0000-0000-0000-000000000000
+  RETRIEVAL_WARMUP: "on"
+  CHAT_TOOL_CONCURRENCY: 4
+  REQUIRE_SCOPE: true
+  DOCUMENTS_DOMAIN_KEY: reports
+  DOCUMENTS_DOMAIN_TITLE: Service Reports
+  OTEL_METRICS_ENABLED: true
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.monitoring:4318
+  OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE: /etc/otlp-tls/ca.pem
+secrets:
+  LLM_API_TOKEN: test-token
+  DOCSVC_READ_CLIENT_SECRET: test-secret
+  OTEL_EXPORTER_OTLP_HEADERS: Authorization=Basic%20test-otlp
+documentsDomain:
+  systemPrompt: |
+    You answer questions about service reports.
+    Cite the report you used.
+persistence:
+  accessModes:
+    - ReadWriteMany
+  storageClass: shared
+  size: 50Gi
+api:
+  replicaCount: 2
+  extraVolumes:
+    - name: otlp-tls
+      secret:
+        secretName: otlp-client-tls
+  extraVolumeMounts:
+    - name: otlp-tls
+      mountPath: /etc/otlp-tls
+      readOnly: true
+  resources:
+    requests:
+      cpu: "1"
+      memory: 4Gi
+gradio:
+  title: Test Assistant
+  userId: tester
+  config:
+    LOG_LEVEL: DEBUG
+ingestion:
+  enabled: true
+  args:
+    - --limit
+    - "5"
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
+  hosts:
+    - host: chatbot.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+          backend: gradio
+    - host: api.chatbot.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+          backend: api
+  tls:
+    - secretName: chatbot-tls
+      hosts:
+        - chatbot.example.com
+        - api.chatbot.example.com
+imagePullSecrets:
+  - name: regcred
