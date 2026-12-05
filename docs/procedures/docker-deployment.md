@@ -577,8 +577,8 @@ What is exported:
   fixed. A deployment tells itself apart with `OTEL_SERVICE_NAME` /
   `OTEL_RESOURCE_ATTRIBUTES` (e.g. `deployment.environment.name=prod`).
   Labels never carry a user id, matricola, message text, document id or SQL.
-  Token counts need the LLM server to report usage; the backend asks for it
-  only while metrics are on.
+  Token counts need the LLM server to report usage, which the backend asks
+  for on every call; a server that ignores the request yields none.
 - **Logs.** The same records as stdout, from the backend and from uvicorn.
   User messages, answers and tool arguments are logged at `DEBUG` only, so
   they leave the process only if `LOG_LEVEL=DEBUG`.

@@ -186,14 +186,14 @@ def test_text_only_stream_skips_empty_choices_sentinel_chunks():
 # ---------------------------------------------------------------------------
 
 
-def make_usage_chunk(prompt_tokens=69, completion_tokens=20):
+def make_usage_chunk(prompt_tokens=69, completion_tokens=20, model="served-model-0613"):
     """The last chunk of a stream sent with include_usage: empty `choices`, plus `usage`."""
     usage = SimpleNamespace(
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
         total_tokens=prompt_tokens + completion_tokens,
     )
-    return SimpleNamespace(choices=[], usage=usage)
+    return SimpleNamespace(choices=[], usage=usage, model=model)
 
 
 def test_every_call_requests_usage_including_the_tool_round():
@@ -1746,12 +1746,6 @@ def test_a_failing_pre_search_becomes_an_error_result_not_a_crash():
 # ---------------------------------------------------------------------------
 
 
-def make_usage_chunk(prompt_tokens, completion_tokens, model="served-model-0613"):
-    """The last chunk of a chat-completions stream asked for include_usage: no choices."""
-    usage = SimpleNamespace(prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)
-    return SimpleNamespace(choices=[], usage=usage, model=model)
-
-
 def _tool_round_chunks(usage=None):
     chunks = [
         make_chunk(tool_calls=[make_tool_call_delta(0, id_="c1", name="t", arguments="{}")]),
@@ -1760,31 +1754,12 @@ def _tool_round_chunks(usage=None):
     return chunks + ([usage] if usage is not None else [])
 
 
-def test_include_usage_off_sends_no_stream_options():
-    client = FakeStreamClient([[make_chunk(content="Hi"), make_chunk(finish_reason="stop")]])
-
-    run(client)
-
-    assert "stream_options" not in client.calls[0]["extra"]
-
-
-def test_include_usage_asks_every_call_for_usage():
-    client = FakeStreamClient(
-        [_tool_round_chunks(), _tool_round_chunks(), [make_chunk(content="Fine."), make_chunk(finish_reason="stop")]]
-    )
-
-    run(client, max_tool_rounds=1, include_usage=True)
-
-    # Two tool rounds, then the forced final call: every one of them asks.
-    assert [c["extra"] for c in client.calls] == [{"stream_options": {"include_usage": True}}] * 3
-
-
 def test_usage_on_the_empty_choices_chunk_is_recorded():
     client = FakeStreamClient(
         [[make_chunk(content="Hi"), make_chunk(finish_reason="stop"), make_usage_chunk(100, 20)]]
     )
 
-    done = run(client, include_usage=True)[-1]
+    done = run(client)[-1]
 
     assert isinstance(done, DoneEvent)
     assert done.content == "Hi"
@@ -1804,7 +1779,7 @@ def test_turn_tokens_sum_every_call_including_the_forced_final_one():
         ]
     )
 
-    done = run(client, max_tool_rounds=1, include_usage=True)[-1]
+    done = run(client, max_tool_rounds=1)[-1]
 
     calls = done.usage["timings"]["llm_calls"]
     assert [c["finish"] for c in calls] == ["tool_calls", "tool_calls", "forced_final"]

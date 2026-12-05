@@ -336,8 +336,8 @@ def search_documents(
 
 
 def _search(query, n_results, identity, category, serial, customer, language) -> list:
-    where = build_where(identity, category=category, serial=serial, customer=custo
-    # Not ``where``: with a scope it lists every permitted machine, on every search.
+    where = build_where(identity, category=category, serial=serial, customer=customer, language=language)
+    # DEBUG: the query text. Not ``where``: with a scope it lists every permitted machine.
     logger.debug(
         "search_documents: %r (n=%d, permitted_serials=%s)",
         query,

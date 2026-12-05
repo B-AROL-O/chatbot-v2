@@ -110,10 +110,6 @@ def _to_params(gen_params: dict) -> dict:
         elif key == "seed":
             # /v1/responses has no seed; LLM_SEED only applies to chat completions.
             logger.debug("LLM_API=responses: seed=%s is not sent (the Responses API has no seed)", value)
-        elif key == "stream_options":
-            # Chat completions' {"include_usage": true}. The Responses stream always ends with
-            # its usage, and its own stream_options takes different keys.
-            continue
         else:
             params[key] = value
     return params

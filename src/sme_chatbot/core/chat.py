@@ -172,7 +172,7 @@ class _TurnTimer:
             },
         }
         # Turn totals over the calls that reported usage; absent when none did (a chat
-        # completions server is only asked for usage with include_usage).
+        # completions server that ignores include_usage reports none).
         for key in ("input_tokens", "output_tokens"):
             reported = [c[key] for c in self.llm_calls if key in c]
             if reported:
@@ -608,7 +608,6 @@ def stream_chat(
     pre_search: bool = False,
     llm_api: str = CHAT_COMPLETIONS,
     tool_concurrency: int = DEFAULT_TOOL_CONCURRENCY,
-    include_usage: bool = False,
     recorder: NullRecorder = NULL_RECORDER,
 ) -> Iterator[ChatEvent]:
     """Run one user turn against ``domain`` and yield ``ChatEvent``s.
@@ -632,11 +631,9 @@ def stream_chat(
     sequential loop exactly: each call's ``ToolCallEvent`` then its ``ToolResultEvent``, one
     call after another. A round with a single call always takes that path.
 
-    ``include_usage``: ask a chat-completions server to end each stream with its token usage
-    (``stream_options={"include_usage": true}``). Off by default, so the request stays as it
-    was for servers that don't accept the option. The Responses API reports usage anyway.
-    Reported usage lands in each ``usage["timings"]["llm_calls"]`` entry and, summed, in
-    ``usage["input_tokens"]`` / ``usage["output_tokens"]``.
+    Token usage the server reports (``open_stream`` asks chat completions for it; the
+    Responses API always sends it) lands in each ``usage["timings"]["llm_calls"]`` entry
+    and, summed, in ``usage["input_tokens"]`` / ``usage["output_tokens"]``.
 
     ``recorder``: receives every finished (or failed) LLM call and tool call, for metrics
     (``telemetry/recorder.py``). The default records nothing.
@@ -661,8 +658,6 @@ def stream_chat(
         gen_params["max_tokens"] = max_tokens
     if reasoning_effort is not None:
         gen_params["reasoning_effort"] = reasoning_effort
-    if include_usage:
-        gen_params["stream_options"] = {"include_usage": True}
 
     messages: list[dict] = (
         [{"role": "system", "content": domain.system_prompt}]

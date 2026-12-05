@@ -215,8 +215,6 @@ def create_app() -> FastAPI:
                     "tool_concurrency",
                     None if config.CHAT_TOOL_CONCURRENCY == config.DEFAULT_TOOL_CONCURRENCY else config.CHAT_TOOL_CONCURRENCY,
                 ),
-                # Token metrics need the usage; without them the request stays as it was.
-                ("include_usage", True if config.OTEL_METRICS_ENABLED else None),
                 ("recorder", _get_recorder() if config.OTEL_METRICS_ENABLED else None),
             )
             if value is not None

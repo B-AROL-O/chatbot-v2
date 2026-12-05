@@ -317,9 +317,10 @@ def test_usage_from_response_incomplete_is_recorded_too():
     assert done.usage["output_tokens"] == 100
 
 
-def test_include_usage_is_not_forwarded_to_the_responses_api():
+def test_no_stream_options_reach_the_responses_api():
+    # open_stream asks only chat completions for usage; the Responses stream always ends with it.
     client = FakeResponsesClient([[text("Hello"), completed()]])
 
-    run(client, include_usage=True)
+    run(client)
 
     assert "stream_options" not in client.calls[0]

@@ -19,9 +19,9 @@ One directory per run, ``$EVAL_RESULTS_DIR/<YYYY-MM-DD>-<run-name>/``, holding:
     a small flat aggregate, so two runs can be diffed mechanically.
 
 Token counts are the turn totals the backend reports in ``usage``
-(``input_tokens`` / ``output_tokens``): always with ``LLM_API=responses``, and with
-``chat_completions`` only while the backend has ``OTEL_METRICS_ENABLED`` (it asks the
-server for usage only then). Where they are not reported, and for cost, which is
+(``input_tokens`` / ``output_tokens``), when the LLM server reports usage (the
+backend asks chat completions for it; some servers ignore the option, and runs
+recorded before the backend reported usage have none). Where they are not reported, and for cost, which is
 never computed, the value is ``null``, never ``0``, so a missing count is never
 read as zero. Runs recorded before the backend timings existed have no ``timings``; the timing
 aggregates are then ``null`` / empty rather than ``0``.
@@ -70,9 +70,8 @@ LIMITATIONS = (
     "Page matching is approximate (`~`) and never gates a verdict: `Pag. stampata` "
     "is the printed page, `Citation.page` is the PDF page, and the offset between "
     "them is an estimate.",
-    "Token counts are recorded only when the backend reports them (always with "
-    "`LLM_API=responses`; with `chat_completions` only while it has "
-    "`OTEL_METRICS_ENABLED`); otherwise, and for cost, they are `null`, not `0`.",
+    "Token counts are recorded only when the backend reports them (the LLM server "
+    "must return usage); otherwise, and for cost, they are `null`, not `0`.",
     "`?` means undetermined — no value anchor and no rubric entry. It is counted "
     "and displayed separately, never folded into a percentage.",
 )
