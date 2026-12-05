@@ -265,6 +265,20 @@ CPU-only `Dockerfile` from your checkout instead. See
 [`docs/procedures/docker-deployment.md`](docs/procedures/docker-deployment.md) for the full
 walkthrough (build args, port conflicts, useful commands).
 
+## Kubernetes
+
+The Helm chart in [`charts/chatbotv2/`](charts/chatbotv2/) deploys the
+released image: the backend, the optional Gradio frontend, their settings and
+the data volume.
+
+```bash
+helm install chatbot charts/chatbotv2 -n chatbot --create-namespace \
+  --set llm.baseUrl=https://your-llm-endpoint/api/v1 --set llm.model=gpt-6-luna
+```
+
+See [`docs/procedures/kubernetes-deployment.md`](docs/procedures/kubernetes-deployment.md)
+for settings and secrets, data and replicas, ingestion and ingress.
+
 ## Testing
 
 ```bash

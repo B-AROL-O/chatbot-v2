@@ -1,0 +1,38 @@
+{{- /* Run with: helm test <release>. Checks both services answer in-cluster. */ -}}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "chatbotv2.fullname" . }}-test-health
+  labels:
+    {{- include "chatbotv2.labels" . | nindent 4 }}
+    app.kubernetes.io/component: test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    {{- toYaml .Values.podSecurityContext | nindent 4 }}
+  containers:
+    - name: health
+      # The chart's own image: already on the node, and it has Python.
+      image: {{ include "chatbotv2.image" . | quote }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      command:
+        - python
+        - -c
+        - |
+          import json, sys, urllib.request
+          health = json.load(urllib.request.urlopen(sys.argv[1] + "/health", timeout=10))
+          assert health["status"] == "ok", health
+          print("api", health["version"], health["domains"])
+          if len(sys.argv) > 2:
+              urllib.request.urlopen(sys.argv[2] + "/config", timeout=10)
+              print("gradio ok")
+        - {{ printf "http://%s-api:%v" (include "chatbotv2.fullname" .) .Values.api.service.port | quote }}
+        {{- if .Values.gradio.enabled }}
+        - {{ printf "http://%s-gradio:%v" (include "chatbotv2.fullname" .) .Values.gradio.service.port | quote }}
+        {{- end }}
+      securityContext:
+        {{- toYaml .Values.securityContext | nindent 8 }}

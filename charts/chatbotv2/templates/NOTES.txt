@@ -1,0 +1,46 @@
+{{ include "chatbotv2.fullname" . }} {{ include "chatbotv2.imageTag" . }} is deployed in namespace {{ .Release.Namespace }}.
+
+Check both services answer:
+  helm test {{ .Release.Name }} -n {{ .Release.Namespace }}
+
+{{- if .Values.ingress.enabled }}
+
+Through the ingress:
+{{- range .Values.ingress.hosts }}
+{{- $host := .host }}
+{{- range .paths }}
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ $host }}{{ .path }}  -> {{ .backend }}
+{{- end }}
+{{- end }}
+{{- $toGradio := false }}
+{{- range .Values.ingress.hosts }}{{ range .paths }}{{ if eq .backend "gradio" }}{{ $toGradio = true }}{{ end }}{{ end }}{{ end }}
+{{- if $toGradio }}
+
+WARNING: the ingress routes to the Gradio frontend, which has no login: anyone
+who reaches it can query every document. Keep the host internal, or put
+authentication in front of it at the ingress (see the deployment guide).
+{{- end }}
+{{- else }}
+{{- if .Values.gradio.enabled }}
+
+Open the chat UI on http://localhost:7860 with:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "chatbotv2.fullname" . }}-gradio 7860:{{ .Values.gradio.service.port }}
+{{- end }}
+
+Reach the API on http://localhost:8000 with:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "chatbotv2.fullname" . }}-api 8000:{{ .Values.api.service.port }}
+{{- end }}
+{{- if not .Values.persistence.enabled }}
+
+WARNING: persistence.enabled is false. /app/data is an emptyDir, and every
+store in it is lost when the backend pod goes away.
+{{- end }}
+{{- if .Values.ingestion.enabled }}
+
+Ingest documents (scale the backend to 0 first, see the deployment guide):
+  kubectl -n {{ .Release.Namespace }} scale deploy/{{ include "chatbotv2.fullname" . }}-api --replicas=0
+  JOB=ingest-$(date +%Y%m%d%H%M)
+  kubectl -n {{ .Release.Namespace }} create job --from=cronjob/{{ include "chatbotv2.fullname" . }}-ingest "$JOB"
+  kubectl -n {{ .Release.Namespace }} logs -f "job/$JOB"
+  kubectl -n {{ .Release.Namespace }} scale deploy/{{ include "chatbotv2.fullname" . }}-api --replicas={{ .Values.api.replicaCount }}
+{{- end }}

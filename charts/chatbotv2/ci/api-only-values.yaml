@@ -1,0 +1,28 @@
+---
+# The backend alone, exposed with JWT auth: for deployments where another
+# client (a portal, a proxy) calls the API. The Gradio frontend cannot send a
+# bearer token, so it is off.
+llm:
+  baseUrl: http://llm.invalid/v1
+  model: test-model
+config:
+  AUTH_MODE: jwt
+  JWT_AUDIENCE: api://test
+  JWT_TENANT_ID: 00000000-0000-0000-0000-000000000000
+  REQUIRE_SCOPE: true
+existingSecret: chatbot-secrets
+gradio:
+  enabled: false
+ingress:
+  enabled: true
+  className: nginx
+  hosts:
+    - host: api.chatbot.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+          backend: api
+  tls:
+    - secretName: chatbot-api-tls
+      hosts:
+        - api.chatbot.example.com

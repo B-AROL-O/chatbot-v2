@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "chatbotv2.fullname" . }}-api
+  labels:
+    {{- include "chatbotv2.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  type: {{ .Values.api.service.type }}
+  ports:
+    - name: http
+      port: {{ .Values.api.service.port }}
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "chatbotv2.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: api

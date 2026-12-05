@@ -1,0 +1,5 @@
+---
+# Smallest valid install: the two required values.
+llm:
+  baseUrl: http://llm.invalid/v1
+  model: test-model

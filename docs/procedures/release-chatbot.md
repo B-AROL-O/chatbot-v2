@@ -130,6 +130,14 @@ while the package is private, which hides the problem. If the pull says
 private, whatever the repository's visibility. Visibility is set once per
 package; later releases keep it.
 
+### After the release: point the Helm chart at it
+
+The Helm chart deploys its `appVersion` unless `image.tag` is set (see
+[`kubernetes-deployment.md`](kubernetes-deployment.md)). Once the image
+pulls, open a PR that sets `appVersion` in `charts/chatbotv2/Chart.yaml` to the
+new version and bumps the chart's own `version`. The chart's CI installs it on
+kind with that image, so the PR also checks the release runs on Kubernetes.
+
 ---
 
 ## Pulling the image

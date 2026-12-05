@@ -1,0 +1,19 @@
+{{- if .Values.gradio.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "chatbotv2.fullname" . }}-gradio
+  labels:
+    {{- include "chatbotv2.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gradio
+spec:
+  type: {{ .Values.gradio.service.type }}
+  ports:
+    - name: http
+      port: {{ .Values.gradio.service.port }}
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "chatbotv2.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: gradio
+{{- end }}

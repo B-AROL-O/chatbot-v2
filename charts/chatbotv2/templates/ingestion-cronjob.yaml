@@ -1,0 +1,68 @@
+{{- if .Values.ingestion.enabled }}
+# Never runs on its own (suspend: true): it is the template of a one-off Job,
+#   kubectl create job --from=cronjob/{{ include "chatbotv2.fullname" . }}-ingest <job-name>
+# Scale the backend to 0 first: Chroma's on-disk store must not be written
+# while the backend has it open. See docs/procedures/kubernetes-deployment.md.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "chatbotv2.fullname" . }}-ingest
+  labels:
+    {{- include "chatbotv2.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ingestion
+spec:
+  suspend: true
+  schedule: "@yearly"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        metadata:
+          labels:
+            {{- include "chatbotv2.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: ingestion
+        spec:
+          restartPolicy: Never
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          serviceAccountName: {{ include "chatbotv2.serviceAccountName" . }}
+          automountServiceAccountToken: false
+          securityContext:
+            {{- toYaml .Values.podSecurityContext | nindent 12 }}
+          containers:
+            - name: ingest
+              image: {{ include "chatbotv2.image" . | quote }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              command: ["sme-ingest-docsvc"]
+              {{- with .Values.ingestion.args }}
+              args:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
+              envFrom:
+                {{- include "chatbotv2.backendEnvFrom" . | nindent 16 }}
+              securityContext:
+                {{- toYaml .Values.securityContext | nindent 16 }}
+              volumeMounts:
+                {{- include "chatbotv2.backendVolumeMounts" . | nindent 16 }}
+              {{- with .Values.ingestion.resources }}
+              resources:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
+          volumes:
+            {{- include "chatbotv2.backendVolumes" . | nindent 12 }}
+          {{- with .Values.ingestion.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.ingestion.affinity }}
+          affinity:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.ingestion.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}

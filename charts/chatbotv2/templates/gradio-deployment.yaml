@@ -1,0 +1,135 @@
+{{- if .Values.gradio.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "chatbotv2.fullname" . }}-gradio
+  labels:
+    {{- include "chatbotv2.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gradio
+spec:
+  replicas: {{ .Values.gradio.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "chatbotv2.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: gradio
+  template:
+    metadata:
+      {{- with .Values.gradio.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "chatbotv2.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: gradio
+        {{- with .Values.gradio.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "chatbotv2.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      # The frontend reads the domain list from the backend once, at startup,
+      # and falls back to a built-in list it cannot reach. Start it only once
+      # the backend answers, like compose's depends_on: service_healthy.
+      initContainers:
+        - name: wait-for-api
+          image: {{ include "chatbotv2.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - python
+            - -c
+            - |
+              import sys, time, urllib.request
+              url = sys.argv[1] + "/health"
+              while True:
+                  try:
+                      urllib.request.urlopen(url, timeout=5)
+                      break
+                  except Exception as exc:
+                      print("waiting for", url, "-", exc, flush=True)
+                      time.sleep(5)
+            - {{ printf "http://%s-api:%v" (include "chatbotv2.fullname" .) .Values.api.service.port | quote }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+      containers:
+        - name: gradio
+          image: {{ include "chatbotv2.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # Same image as the backend; only the command differs.
+          command: ["python", "frontends/gradio_app.py"]
+          # Only what the frontend needs: no backend settings, no secrets.
+          env:
+            - name: CHATBOT_API_URL
+              value: {{ printf "http://%s-api:%v" (include "chatbotv2.fullname" .) .Values.api.service.port | quote }}
+            - name: GRADIO_SERVER_NAME
+              value: "0.0.0.0"
+            - name: GRADIO_SERVER_PORT
+              value: "7860"
+            # Never publish a public gradio.live link from a cluster.
+            - name: CHATBOT_SHARE
+              value: "false"
+            {{- with .Values.gradio.title }}
+            - name: GRADIO_TITLE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.gradio.userId }}
+            - name: GRADIO_USER_ID
+              value: {{ . | quote }}
+            {{- end }}
+            {{- range $key, $value := .Values.gradio.config }}
+            - name: {{ $key }}
+              value: {{ $value | toString | quote }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 7860
+              protocol: TCP
+          startupProbe:
+            httpGet:
+              path: /config
+              port: http
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            httpGet:
+              path: /config
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /config
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          {{- with .Values.gradio.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.gradio.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.gradio.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.gradio.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

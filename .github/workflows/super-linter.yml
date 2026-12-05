@@ -79,3 +79,6 @@ jobs:
           # LINTER_RULES_PATH itself stays put: .github/linters/.markdown-lint.yml
           # lives there and markdownlint must keep finding it.
           PYTHON_RUFF_CONFIG_FILE: ../../.ruff.toml
+          # Helm templates are Go templates, not YAML: yamllint cannot parse
+          # them. The chart is linted by helm in ci-helm.yml instead.
+          FILTER_REGEX_EXCLUDE: charts/.*/templates/.*

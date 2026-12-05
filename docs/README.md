@@ -48,6 +48,8 @@ path.
   table, auth modes, how to regenerate from `/openapi.json`)
 - [`procedures/docker-deployment.md`](procedures/docker-deployment.md) — run the
   chatbot stack with Docker Compose
+- [`procedures/kubernetes-deployment.md`](procedures/kubernetes-deployment.md) —
+  deploy to Kubernetes with the Helm chart in `charts/chatbotv2/`
 - [`procedures/docsvc-ingestion.md`](procedures/docsvc-ingestion.md) — run the
   DocumentService ingestion pipeline, incl. `--backfill-tags`
 - [`procedures/release-chatbot.md`](procedures/release-chatbot.md) — cut a chatbot
