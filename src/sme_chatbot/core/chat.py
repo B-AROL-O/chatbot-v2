@@ -34,6 +34,15 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
 
 from sme_chatbot.config import DEFAULT_TOOL_CONCURRENCY
+from sme_chatbot.telemetry.names import ERROR_TYPE_OTHER
+from sme_chatbot.telemetry.recorder import (
+    ERROR_CANCELLED,
+    ERROR_CONTENT_FILTER,
+    NULL_RECORDER,
+    UNKNOWN_TOOL,
+    NullRecorder,
+    error_type_of,
+)
 
 from .content_filter import OutputFiltered, categories_in, describe_block, filtered_categories
 from .domains import DomainConfig
@@ -72,31 +81,69 @@ class _TurnTimer:
     phase shows up there instead of being hidden.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, recorder: NullRecorder = NULL_RECORDER, known_tools: frozenset[str] = frozenset()) -> None:
         self._start = _now()
         self.ttft_ms: int | None = None
         self.llm_calls: list[dict] = []
         self.tools: list[dict] = []
         self.tool_wall_ms = 0
+        # Every finished LLM call and tool call is also reported here (metrics; a no-op when off).
+        self._recorder = recorder
+        # Tool names the domain defines: any other name the model asks for is reported as
+        # UNKNOWN_TOOL, so a made-up name can't become a metric label.
+        self._known_tools = known_tools
+        # Start of the LLM call in flight, so a call that raises is still reported.
+        self._open_call: float | None = None
+
+    def start_llm_call(self) -> None:
+        self._open_call = _now()
+
+    def fail_open_call(self, error_type: str) -> None:
+        """Report the LLM call in flight, if any, as ended by ``error_type``."""
+        if self._open_call is not None:
+            self._recorder.llm_call(duration_s=_now() - self._open_call, first_chunk_s=None, error_type=error_type)
+            self._open_call = None
 
     def mark_visible(self) -> None:
         if self.ttft_ms is None:
             self.ttft_ms = _ms(_now() - self._start)
 
-    def record_llm_call(
-        self, round_num: int, started: float, first_chunk: float | None, finish: str
-    ) -> None:
-        self.llm_calls.append(
-            {
-                "round": round_num,
-                "first_chunk_ms": None if first_chunk is None else _ms(first_chunk - started),
-                "total_ms": _ms(_now() - started),
-                "finish": finish,
-            }
+    def record_llm_call(self, round_num: int, first_chunk: float | None, finish: str, meta: _CallMeta) -> None:
+        """Record the call started by :meth:`start_llm_call`, which ended normally."""
+        started, self._open_call = self._open_call, None
+        duration = _now() - started
+        first_chunk_s = None if first_chunk is None else first_chunk - started
+        call = {
+            "round": round_num,
+            "first_chunk_ms": None if first_chunk_s is None else _ms(first_chunk_s),
+            "total_ms": _ms(duration),
+            "finish": finish,
+        }
+        # Only what the server reported, so a call without usage keeps the old shape.
+        if meta.input_tokens is not None:
+            call["input_tokens"] = meta.input_tokens
+        if meta.output_tokens is not None:
+            call["output_tokens"] = meta.output_tokens
+        if meta.model:
+            call["response_model"] = meta.model
+        self.llm_calls.append(call)
+        self._recorder.llm_call(
+            duration_s=duration,
+            first_chunk_s=first_chunk_s,
+            input_tokens=meta.input_tokens,
+            output_tokens=meta.output_tokens,
+            response_model=meta.model,
         )
 
     def record_tool(self, name: str, ms: int, ok: bool) -> None:
         self.tools.append({"name": name, "ms": ms, "ok": ok})
+        # ok=False is a tool that raised or got unparseable arguments; dispatch turns the
+        # tools' own failures into an error result, which counts as ok here.
+        self._recorder.tool_call(
+            name=name if name in self._known_tools else UNKNOWN_TOOL,
+            duration_s=ms / 1000,
+            error_type=None if ok else ERROR_TYPE_OTHER,
+        )
 
     def record_tool_phase(self, wall_ms: int) -> None:
         """Add the wall time of one tool phase (a round's calls, or the pre-search).
@@ -107,7 +154,7 @@ class _TurnTimer:
         self.tool_wall_ms += wall_ms
 
     def usage(self, rounds: int, round_limit_hit: bool = False) -> dict:
-        return {
+        usage: dict = {
             "rounds": rounds,
             # True when the turn ran out of tool rounds and its answer was forced;
             # ``rounds`` alone can't tell that from an answer given in the last allowed round.
@@ -124,6 +171,37 @@ class _TurnTimer:
                 "tools": self.tools,
             },
         }
+        # Turn totals over the calls that reported usage; absent when none did (a chat
+        # completions server that ignores include_usage reports none).
+        for key in ("input_tokens", "output_tokens"):
+            reported = [c[key] for c in self.llm_calls if key in c]
+            if reported:
+                usage[key] = sum(reported)
+        return usage
+
+
+class _CallMeta:
+    """What one LLM call's stream says about itself: token usage and the serving model.
+
+    Fed every chunk, empty-``choices`` ones included: with ``include_usage`` chat completions
+    sends the usage on a last chunk that has no choices.
+    """
+
+    __slots__ = ("input_tokens", "output_tokens", "model")
+
+    def __init__(self) -> None:
+        self.input_tokens: int | None = None
+        self.output_tokens: int | None = None
+        self.model: str | None = None
+
+    def feed(self, chunk) -> None:
+        usage = getattr(chunk, "usage", None)
+        if usage is not None:
+            self.input_tokens = getattr(usage, "prompt_tokens", None)
+            self.output_tokens = getattr(usage, "completion_tokens", None)
+        model = getattr(chunk, "model", None)
+        if isinstance(model, str) and model:
+            self.model = model
 
 
 def _longest_partial_suffix(text: str, tag: str) -> int:
@@ -306,7 +384,8 @@ def _dispatch_round_sequentially(calls: list[dict], dispatch, finish_tool: _Fini
             continue
 
         yield ToolCallEvent(name=tc["name"], arguments=args)
-        logger.info("Tool call: %s(%s)", tc["name"], args)
+        # DEBUG: the arguments carry the search query (from the user's question) or SQL text.
+        logger.debug("Tool call: %s(%s)", tc["name"], args)
         result, ok, ms = _run_tool(dispatch, tc["name"], args, "Tool")
         wall_ms += ms
         yield finish_tool(tc["id"], tc["name"], result, ok, ms)
@@ -363,7 +442,7 @@ def _dispatch_round_concurrently(
     for tc, args, invalid in parsed:
         yield ToolCallEvent(name=tc["name"], arguments={} if invalid is not None else args)
         if invalid is None:
-            logger.info("Tool call: %s(%s)", tc["name"], args)
+            logger.debug("Tool call: %s(%s)", tc["name"], args)  # content: DEBUG, see above
 
     valid = [i for i, (_, _, invalid) in enumerate(parsed) if invalid is None]
     if len(valid) <= 1:
@@ -427,16 +506,18 @@ def _stream_final_call(
     on ``max_tokens`` is recorded as ``"length"`` whatever ``label`` says, so the eval report
     counts it.
     """
-    started = _now()
+    timer.start_llm_call()
     first_chunk: float | None = None
     stripper = _ThinkStripper()
     visible = ""
     finish_reason = None
     flagged: list[str] = []
+    meta = _CallMeta()
     for chunk in open_stream(client, llm_api, model, messages, None, gen_params):
         if first_chunk is None:
             first_chunk = _now()
-        if not chunk.choices:  # Ollama empty-choices sentinel
+        meta.feed(chunk)
+        if not chunk.choices:  # Ollama empty-choices sentinel, or the include_usage chunk
             continue
         choice = chunk.choices[0]
         finish_reason = choice.finish_reason or finish_reason
@@ -449,7 +530,7 @@ def _stream_final_call(
                 yield TokenEvent(text=piece)
     if finish_reason == "content_filter":
         raise OutputFiltered(flagged)
-    timer.record_llm_call(round_num, started, first_chunk, "length" if finish_reason == "length" else label)
+    timer.record_llm_call(round_num, first_chunk, "length" if finish_reason == "length" else label, meta)
     return visible, finish_reason
 
 
@@ -527,6 +608,7 @@ def stream_chat(
     pre_search: bool = False,
     llm_api: str = CHAT_COMPLETIONS,
     tool_concurrency: int = DEFAULT_TOOL_CONCURRENCY,
+    recorder: NullRecorder = NULL_RECORDER,
 ) -> Iterator[ChatEvent]:
     """Run one user turn against ``domain`` and yield ``ChatEvent``s.
 
@@ -548,8 +630,16 @@ def stream_chat(
     (``CHAT_TOOL_CONCURRENCY``); see ``_dispatch_round_concurrently``. ``1`` keeps the
     sequential loop exactly: each call's ``ToolCallEvent`` then its ``ToolResultEvent``, one
     call after another. A round with a single call always takes that path.
+
+    Token usage the server reports (``open_stream`` asks chat completions for it; the
+    Responses API always sends it) lands in each ``usage["timings"]["llm_calls"]`` entry
+    and, summed, in ``usage["input_tokens"]`` / ``usage["output_tokens"]``.
+
+    ``recorder``: receives every finished (or failed) LLM call and tool call, for metrics
+    (``telemetry/recorder.py``). The default records nothing.
     """
-    logger.info(
+    # DEBUG: the user's message is conversation content, kept out of shipped logs (#22, #26).
+    logger.debug(
         "stream_chat: domain=%s user=%s message=%r (history length: %d)",
         domain.key,
         identity.user_id,
@@ -576,7 +666,10 @@ def stream_chat(
     )
 
     all_citations: list[Citation] = []
-    timer = _TurnTimer()
+    known_tools = {t["function"]["name"] for t in domain.tool_definitions}
+    if domain.pre_search is not None:
+        known_tools.add(domain.pre_search[0])
+    timer = _TurnTimer(recorder, frozenset(known_tools))
     finish_tool = partial(_finish_tool, messages=messages, timer=timer, all_citations=all_citations)
     # Accumulated visible text for the *whole turn*, not just the last round.
     # A `TokenEvent` is emitted for every visible delta of every round, so a
@@ -602,13 +695,13 @@ def stream_chat(
                 }
             )
             yield ToolCallEvent(name=name, arguments=args)
-            logger.info("Pre-search: %s(%s)", name, args)
+            logger.debug("Pre-search: %s(%s)", name, args)  # the user's question: DEBUG
             result, ok, ms = _run_tool(domain.dispatch, name, args, "Pre-search")
             timer.record_tool_phase(ms)
             yield finish_tool(call_id, name, result, ok, ms)
 
         for round_num in range(max_tool_rounds + 1):
-            call_started = _now()
+            timer.start_llm_call()
             first_chunk_at: float | None = None
             stream = open_stream(client, llm_api, model, messages, domain.tool_definitions, gen_params)
 
@@ -617,11 +710,14 @@ def stream_chat(
             tool_calls_acc: dict[int, dict] = {}
             finish_reason = None
             flagged: list[str] = []
+            meta = _CallMeta()
 
             for chunk in stream:
                 if first_chunk_at is None:
                     first_chunk_at = _now()
-                if not chunk.choices:  # Ollama emits empty-choices sentinel chunks
+                meta.feed(chunk)
+                # Ollama emits empty-choices sentinel chunks; with include_usage the usage comes on one.
+                if not chunk.choices:
                     continue
                 slot_chunk = chunk.choices[0]
                 finish_reason = slot_chunk.finish_reason or finish_reason
@@ -665,7 +761,7 @@ def stream_chat(
                 )
             else:
                 finish = "stop"
-            timer.record_llm_call(round_num, call_started, first_chunk_at, finish)
+            timer.record_llm_call(round_num, first_chunk_at, finish, meta)
 
             if not wants_tools:
                 if finish == "length" and not visible_accum.strip():
@@ -678,7 +774,7 @@ def stream_chat(
                         yield _no_answer_error(max_tokens)
                         return
                     visible_accum += retry_text
-                logger.info("Assistant response: %r", visible_accum)
+                logger.debug("Assistant response: %r", visible_accum)  # content: DEBUG, as above
                 yield DoneEvent(
                     content=visible_accum,
                     citations=all_citations,
@@ -744,25 +840,32 @@ def stream_chat(
             else:
                 wall_ms = yield from _dispatch_round_sequentially(calls, domain.dispatch, finish_tool)
             timer.record_tool_phase(wall_ms)
+    except GeneratorExit:
+        # The client went away mid-turn (the caller closed this generator).
+        timer.fail_open_call(ERROR_CANCELLED)
+        raise
     except OutputFiltered as exc:
         # The answer stopped partway: the tokens already sent are not a
         # complete answer, so end on an error rather than a DoneEvent.
+        timer.fail_open_call(ERROR_CONTENT_FILTER)
         logger.warning("stream_chat: answer %s", describe_block(exc.categories))
-        yield ErrorEvent(message=_output_filter_message(exc.categories))
+        yield ErrorEvent(message=_output_filter_message(exc.categories), error_type=ERROR_CONTENT_FILTER)
         return
     except Exception as exc:  # broad on purpose: surface as a terminal ErrorEvent
         categories = filtered_categories(exc)
+        error_type = ERROR_CONTENT_FILTER if categories is not None else error_type_of(exc)
+        timer.fail_open_call(error_type)
         if categories is not None:
             # Not a bug and not retryable: the provider refused the prompt.
             # The prompt includes retrieved manual text, so the user's own words
             # may not be what was flagged.
             logger.warning("stream_chat: %s", describe_block(categories))
-            yield ErrorEvent(message=_content_filter_message(categories))
+            yield ErrorEvent(message=_content_filter_message(categories), error_type=error_type)
             return
         if _is_tools_with_reasoning_rejection(exc):
             logger.warning("stream_chat: provider rejected function tools with reasoning_effort: %s", exc)
-            yield ErrorEvent(message=_TOOLS_WITH_REASONING_MESSAGE.format(llm_api=llm_api))
+            yield ErrorEvent(message=_TOOLS_WITH_REASONING_MESSAGE.format(llm_api=llm_api), error_type=error_type)
             return
         logger.exception("stream_chat: unrecoverable error")
-        yield ErrorEvent(message=str(exc))
+        yield ErrorEvent(message=str(exc), error_type=error_type)
         return

@@ -206,8 +206,8 @@ def test_results_json_records_request_answer_citations_and_scores(written):
     assert q01["verdict"] == "S"
 
 
-def test_results_json_records_tokens_and_cost_as_null_not_zero(written):
-    """So a later token-count fix is visible as a change *from null* (plan WP4.9)."""
+def test_results_json_records_unreported_tokens_and_cost_as_null_not_zero(written):
+    """A backend that reports no usage leaves the counts null, never 0 (plan WP4.9)."""
     items = json.loads((written / "results.json").read_text(encoding="utf-8"))["items"]
     for item in items:
         assert item["prompt_tokens"] is None
@@ -566,6 +566,28 @@ def test_report_flags_a_subset_run_and_a_full_run_is_not_flagged(tmp_path, datas
     assert "**Subset run.** `--only Q01,Q02`" in subset_report
     assert "not a full run" in subset_report
     assert "Subset run" not in full_report
+
+
+def test_reported_token_counts_reach_the_record_the_summary_and_the_report(tmp_path, dataset, run_header):
+    q01 = _result(dataset, "Q01", "ok", [GOLD_CITATION])
+    q01.usage = {"rounds": 2, "input_tokens": 1200, "output_tokens": 80}
+    q02 = _result(dataset, "Q02", "ok", [GOLD_CITATION])
+    q02.usage = {"rounds": 1, "input_tokens": 800, "output_tokens": 40}
+    unreported = _result(dataset, "Q28", "ok", [GOLD_CITATION])
+    results = [q01, q02, unreported]
+
+    summary = build_summary(results, run_header)
+    assert (summary["mean_prompt_tokens"], summary["mean_completion_tokens"]) == (1000.0, 60.0)
+
+    write_all(tmp_path, dataset=dataset, results=results, run_header=run_header, domain="documents")
+    items = {i["run_key"]: i for i in json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))["items"]}
+    assert (items["Q01"]["prompt_tokens"], items["Q01"]["completion_tokens"]) == (1200, 80)
+    assert items["Q28"]["prompt_tokens"] is None
+    assert "| Mean input / output tokens | 1000.0 / 60.0 |" in (tmp_path / "report.md").read_text(encoding="utf-8")
+
+
+def test_a_run_without_reported_tokens_shows_none(written):
+    assert "| Mean input / output tokens | — |" in (written / "report.md").read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------

@@ -18,11 +18,12 @@ One directory per run, ``$EVAL_RESULTS_DIR/<YYYY-MM-DD>-<run-name>/``, holding:
 ``summary.json``
     a small flat aggregate, so two runs can be diffed mechanically.
 
-Token counts and cost are recorded as ``null``, never ``0``: the backend's
-``usage`` carries ``rounds`` and ``timings`` but no token counts
-(``stream_options.include_usage`` is never passed), so a later
-fix shows up as a change *from null* rather than as a number that quietly
-started being right. Runs recorded before the backend timings existed have no ``timings``; the timing
+Token counts are the turn totals the backend reports in ``usage``
+(``input_tokens`` / ``output_tokens``), when the LLM server reports usage (the
+backend asks chat completions for it; some servers ignore the option, and runs
+recorded before the backend reported usage have none). Where they are not reported, and for cost, which is
+never computed, the value is ``null``, never ``0``, so a missing count is never
+read as zero. Runs recorded before the backend timings existed have no ``timings``; the timing
 aggregates are then ``null`` / empty rather than ``0``.
 """
 
@@ -69,8 +70,8 @@ LIMITATIONS = (
     "Page matching is approximate (`~`) and never gates a verdict: `Pag. stampata` "
     "is the printed page, `Citation.page` is the PDF page, and the offset between "
     "them is an estimate.",
-    "Token counts and cost are not available from the backend and are recorded as "
-    "`null`, not `0`.",
+    "Token counts are recorded only when the backend reports them (the LLM server "
+    "must return usage); otherwise, and for cost, they are `null`, not `0`.",
     "`?` means undetermined — no value anchor and no rubric entry. It is counted "
     "and displayed separately, never folded into a percentage.",
 )
@@ -201,8 +202,8 @@ def _item_payload(result: EvalResult, *, domain: str) -> dict:
         },
         "latency_ms": result.latency_ms,
         "rounds": result.rounds,
-        "prompt_tokens": None,
-        "completion_tokens": None,
+        "prompt_tokens": result.usage.get("input_tokens"),
+        "completion_tokens": result.usage.get("output_tokens"),
         "cost": None,
         "trace_id": result.trace_id,
         "error": result.error,
@@ -349,6 +350,11 @@ def _mean(values: Sequence[float], digits: int = 1) -> float | None:
     return round(statistics.fmean(values), digits) if values else None
 
 
+def _reported(results: Sequence[EvalResult], key: str) -> list[float]:
+    """``usage[key]`` of the results whose backend reported it."""
+    return [r.usage[key] for r in results if r.usage.get(key) is not None]
+
+
 def _timing_values(results: Sequence[EvalResult], key: str) -> list[float]:
     return [float(v) for r in results if (v := r.timing(key)) is not None]
 
@@ -421,10 +427,16 @@ def build_summary(results: Sequence[EvalResult], run_header: dict) -> dict:
         "gold_doc_cited": sum(1 for r in answered if r.scores and r.scores.citations.gold_doc_cited),
         "inline_citation": sum(1 for r in answered if r.scores and r.scores.has_inline_citation),
         "errors": len(results) - len(answered),
-        "mean_prompt_tokens": None,
-        "mean_completion_tokens": None,
+        "mean_prompt_tokens": _mean(_reported(answered, "input_tokens")),
+        "mean_completion_tokens": _mean(_reported(answered, "output_tokens")),
         "total_cost": None,
     }
+
+
+def _token_means(summary: dict) -> str | None:
+    if summary.get("mean_prompt_tokens") is None and summary.get("mean_completion_tokens") is None:
+        return None
+    return " / ".join("—" if v is None else str(v) for v in (summary.get("mean_prompt_tokens"), summary.get("mean_completion_tokens")))
 
 
 def _stage_means(summary: dict) -> str | None:
@@ -637,7 +649,8 @@ def render_report_md(
         ("LLM calls cut off by max_tokens", summary.get("truncated_calls")),
         ("Answers forced by the tool-round limit", summary.get("round_limit_hits")),
         ("Mean citations per answer", summary.get("mean_citations")),
-        ("Tokens / cost", "not available from the backend (`null`)"),
+        ("Mean input / output tokens", _token_means(summary)),
+        ("Cost", "not computed (`null`)"),
     ]
     add("| Metric | Value |")
     add("| --- | ---: |")

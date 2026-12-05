@@ -81,7 +81,7 @@ def search_docs(query: str, n_results: int = 5) -> dict:
         return {"error": error}
 
     n_results = max(1, min(int(n_results), 20))
-    logger.info("search_docs: %r (n=%d)", query, n_results)
+    logger.debug("search_docs: %r (n=%d)", query, n_results)  # query text: DEBUG only
 
     vec = _embed(query)
     res = _collection.query(query_embeddings=[vec], n_results=n_results)

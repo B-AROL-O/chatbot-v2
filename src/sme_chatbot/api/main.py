@@ -27,11 +27,15 @@ from sme_chatbot.api.streaming import error_sse, event_to_sse
 from sme_chatbot.core.chat import stream_chat
 from sme_chatbot.core.domains import DOMAINS, documents_domain_for
 from sme_chatbot.core.events import DoneEvent, ErrorEvent, RequestIdentity
+from sme_chatbot.telemetry import names as metric_names
+from sme_chatbot.telemetry.recorder import ERROR_CANCELLED, NULL_RECORDER, NullRecorder, error_type_of
 from sme_chatbot.tools.warmup import warm_up
 
 logger = logging.getLogger(__name__)
 
 _client: OpenAI | None = None
+_recorder: NullRecorder | None = None
+_recorder_lock = threading.Lock()
 
 # Process start time, for /health's uptime_seconds. Module-level so it
 # reflects when the worker process came up, not when create_app() last ran
@@ -61,21 +65,73 @@ def _get_client() -> OpenAI:
     return _client
 
 
+def _get_recorder() -> NullRecorder:
+    """Lazily build (and cache) the metrics recorder: a no-op unless ``OTEL_METRICS_ENABLED``.
+
+    Built on first use, after ``create_app`` has installed the meter provider, so its
+    instruments land on that provider. Once per process, under a lock: chats run on
+    the threadpool. If it cannot be built, chats go on without metrics.
+    """
+    global _recorder
+    if not config.OTEL_METRICS_ENABLED:
+        return NULL_RECORDER
+    if _recorder is None:
+        with _recorder_lock:
+            if _recorder is None:
+                try:
+                    from sme_chatbot.telemetry.recorder import OtelRecorder
+
+                    _recorder = OtelRecorder(model=config.LLM_MODEL, base_url=config.LLM_BASE_URL)
+                except Exception:  # broad on purpose: metrics never fail a chat
+                    logger.exception("metrics: could not build the recorder; chats go on without metrics")
+                    _recorder = NULL_RECORDER
+    return _recorder
+
+
 @asynccontextmanager
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     """Start the optional retrieval warm-up without blocking
     startup: ``/health`` must answer while the stores load."""
+    if config.OTEL_LOGS_ENABLED:
+        # uvicorn configured its own loggers after create_app, dropping the OTLP handler.
+        from sme_chatbot.telemetry.setup import reattach_log_handler
+
+        reattach_log_handler()
     if config.RETRIEVAL_WARMUP != "off":
         threading.Thread(
             target=warm_up, args=(config.RETRIEVAL_WARMUP,), name="retrieval-warmup", daemon=True
         ).start()
     yield
+    if _telemetry_enabled():
+        from sme_chatbot.telemetry.setup import shutdown_telemetry
+
+        shutdown_telemetry()
+
+
+def _telemetry_enabled() -> bool:
+    return config.OTEL_METRICS_ENABLED or config.OTEL_LOGS_ENABLED
 
 
 def create_app() -> FastAPI:
     logging.basicConfig(level=getattr(logging, config.LOG_LEVEL.upper(), logging.INFO))
+    if _telemetry_enabled():
+        # Imported only here: with both flags off no OpenTelemetry SDK module is loaded.
+        from sme_chatbot.telemetry.setup import setup_telemetry
 
-    app = FastAPI(title="SME Chatbot API", version=config.APP_VERSION, lifespan=_lifespan)
+        setup_telemetry()
+
+    app = FastAPI(
+        title="SME Chatbot API",
+        version=config.APP_VERSION,
+        lifespan=_lifespan,
+        # FastAPI's own OpenTelemetry instrumentation turns on by itself once a global meter
+        # or logger provider is installed (OTEL_*_ENABLED). Its HTTP metrics label
+        # server.address from the client's Host header (unbounded), and its logs export
+        # exception messages, which for a 422 can echo the request body. The exported
+        # metrics are the ones in telemetry/names.py, and logs are the records we already
+        # write. Its tracing is left as it is: the tracer provider is Langfuse's (#23).
+        telemetry={"metrics": False, "logs": False},
+    )
 
     @app.get("/health")
     def health() -> dict:
@@ -114,6 +170,9 @@ def create_app() -> FastAPI:
             "auth_mode": config.AUTH_MODE,
             "require_scope": config.REQUIRE_SCOPE,
             "domains": sorted(DOMAINS.keys()),
+            # Flags only: the OTLP endpoint and headers can carry credentials.
+            "otel_metrics": config.OTEL_METRICS_ENABLED,
+            "otel_logs": config.OTEL_LOGS_ENABLED,
         }
 
     @app.post("/chat/message", response_model=None)
@@ -156,6 +215,7 @@ def create_app() -> FastAPI:
                     "tool_concurrency",
                     None if config.CHAT_TOOL_CONCURRENCY == config.DEFAULT_TOOL_CONCURRENCY else config.CHAT_TOOL_CONCURRENCY,
                 ),
+                ("recorder", _get_recorder() if config.OTEL_METRICS_ENABLED else None),
             )
             if value is not None
         }
@@ -200,6 +260,37 @@ def _add_setup_ms(usage: dict, setup_ms: int) -> None:
     usage.setdefault("timings", {})["setup_ms"] = setup_ms
 
 
+def _outcome(final: DoneEvent | None, error: ErrorEvent | None) -> str:
+    if final is not None and error is None:
+        return metric_names.OUTCOME_ROUND_LIMIT if final.usage.get("round_limit_hit") else metric_names.OUTCOME_OK
+    return metric_names.OUTCOME_ERROR
+
+
+def _finish_request(
+    domain_key: str,
+    identity: RequestIdentity,
+    message: str,
+    usage: dict,
+    *,
+    setup_ms: int,
+    outcome: str,
+    turn_started: float,
+    error_type: str | None = None,
+) -> None:
+    """Log the request line and record its metrics: once per request, whatever its outcome."""
+    _log_request(domain_key, identity, message, usage)
+    if error_type is None and outcome == metric_names.OUTCOME_ERROR:
+        error_type = metric_names.ERROR_TYPE_OTHER
+    _get_recorder().chat_request(
+        domain=domain_key,
+        outcome=outcome,
+        turn_s=time.perf_counter() - turn_started,
+        setup_ms=setup_ms,
+        timings=usage.get("timings"),
+        error_type=error_type,
+    )
+
+
 def _log_request(domain_key: str, identity: RequestIdentity, message: str, usage: dict) -> None:
     # Durations only, never message content.
     timings = usage.get("timings") or {}
@@ -230,17 +321,43 @@ def _stream_events(
     exception escaping the glue code itself (e.g. a bug in the SSE mapper).
     """
     usage: dict = {}
+    final: DoneEvent | None = None
+    error: ErrorEvent | None = None
+    outcome: str | None = None
+    error_type: str | None = None
+    turn_started = time.perf_counter()
     try:
         for event in events:
             if isinstance(event, DoneEvent):
                 _add_setup_ms(event.usage, setup_ms)
                 usage = event.usage
+                final = event
+            elif isinstance(event, ErrorEvent):
+                error = event
             yield event_to_sse(event)
+    except GeneratorExit:
+        # The client went away. Closing the turn below reports an LLM call in flight as
+        # cancelled instead of leaving it open. A client that leaves on the terminal
+        # event (Gradio does) is not a disconnect: that turn already ended.
+        if final is None and error is None:
+            outcome, error_type = metric_names.OUTCOME_DISCONNECTED, ERROR_CANCELLED
+        raise
     except Exception as exc:  # broad on purpose: must not crash the SSE stream
         logger.exception("chat/message: uncaught error while streaming")
+        outcome, error_type = metric_names.OUTCOME_ERROR, error_type_of(exc)
         yield error_sse(str(exc))
     finally:
-        _log_request(domain_key, identity, message, usage)
+        events.close()
+        _finish_request(
+            domain_key,
+            identity,
+            message,
+            usage,
+            setup_ms=setup_ms,
+            outcome=outcome or _outcome(final, error),
+            turn_started=turn_started,
+            error_type=error_type or (error and error.error_type),
+        )
 
 
 def _collect_response(
@@ -250,6 +367,7 @@ def _collect_response(
     final: DoneEvent | None = None
     error: ErrorEvent | None = None
     usage: dict = {}
+    turn_started = time.perf_counter()
     try:
         for event in events:
             if isinstance(event, DoneEvent):
@@ -260,10 +378,28 @@ def _collect_response(
                 error = event
     except Exception as exc:  # broad on purpose: uncaught generator exception -> 500
         logger.exception("chat/message: uncaught error (non-streaming)")
-        _log_request(domain_key, identity, message, usage)
+        _finish_request(
+            domain_key,
+            identity,
+            message,
+            usage,
+            setup_ms=setup_ms,
+            outcome=metric_names.OUTCOME_ERROR,
+            turn_started=turn_started,
+            error_type=error_type_of(exc),
+        )
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
-    _log_request(domain_key, identity, message, usage)
+    _finish_request(
+        domain_key,
+        identity,
+        message,
+        usage,
+        setup_ms=setup_ms,
+        outcome=_outcome(final, error),
+        turn_started=turn_started,
+        error_type=error and error.error_type,
+    )
 
     if error is not None:
         raise HTTPException(status_code=500, detail=error.message)

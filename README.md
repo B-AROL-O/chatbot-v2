@@ -38,12 +38,14 @@ flowchart TD
         DocsvcRag["tools/docsvc_rag.py<br/>search_documents · read_pages<br/>(dense + BM25, RRF-fused)"]
         Filter["tools/access_filter.py<br/>identity + serial → Chroma where"]
         Lexical["tools/lexical_index.py<br/>BM25 candidates<br/>(RETRIEVAL_MODE=hybrid)"]
+        Telemetry["telemetry/<br/>metrics recorder + log handler<br/>(OTEL_*_ENABLED)"]
     end
 
     subgraph External["External services"]
         LLM["LLM endpoint<br/>OpenAI-compatible<br/>(LLM_BASE_URL)"]
         Langfuse["Langfuse tracing<br/>(LANGFUSE_ENABLED)"]
         Entra["Entra ID JWKS<br/>(jwt mode only)"]
+        Collector["OTLP collector<br/>(OTEL_EXPORTER_OTLP_ENDPOINT;<br/>the stack's Alloy or your own)"]
     end
 
     subgraph Stores["data/"]
@@ -61,6 +63,9 @@ flowchart TD
     API -->|"domain + identity"| Loop
     Loop <-->|"completions + tool calls"| LLM
     Loop -.-> Langfuse
+    API -.->|"per request"| Telemetry
+    Loop -.->|"per LLM / tool call"| Telemetry
+    Telemetry -.->|"OTLP metrics + logs"| Collector
 
     Loop -->|"sample_cdo"| SQL
     Loop -->|"sample_cdo"| CdoRag
@@ -89,6 +94,11 @@ flowchart TD
   filter the LLM never sees. Keyword (BM25) hits are only candidate
   ids: they are re-fetched from Chroma under that same filter, so the
   lexical index is never the access gate.
+- With `OTEL_METRICS_ENABLED` / `OTEL_LOGS_ENABLED` the backend pushes
+  `gen_ai.*` and `sme_chatbot.*` metrics and its log records over OTLP to any
+  collector, configured with the standard `OTEL_*` variables; both are off by
+  default and never on a request's path. See
+  [docs/procedures/docker-deployment.md](docs/procedures/docker-deployment.md#exporting-metrics-and-logs-over-otlp).
 - Embeddings are computed locally with `sentence-transformers`
   (`paraphrase-multilingual-MiniLM-L12-v2`), both at ingestion and at query
   time; only chat completions go to the remote LLM.

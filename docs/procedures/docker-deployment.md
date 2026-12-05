@@ -195,7 +195,9 @@ reference: `.env.example`):
 | `GRADIO_TITLE` | Page heading of the Gradio frontend, also used as the backend's name in its description line. Default `SME Chatbot`; blank means the default. Read at startup |
 | `RETRIEVAL_WARMUP` | `off` (default), `on` or `full` — load the retrieval stores at startup instead of on the first request; see below |
 | `HF_TOKEN` | Hugging Face token (only needed if the embedding model is gated) |
-| `LOG_LEVEL` | Python log level — `INFO` (default) or `DEBUG` |
+| `LOG_LEVEL` | Python log level — `INFO` (default) or `DEBUG`. `DEBUG` also logs each user message, answer and tool call (search queries, SQL); `INFO` never does |
+| `OTEL_METRICS_ENABLED` / `OTEL_LOGS_ENABLED` | `false` (default). Export metrics / log records over OTLP; see [Exporting metrics and logs over OTLP](#exporting-metrics-and-logs-over-otlp) |
+| `OTEL_EXPORTER_OTLP_*`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_METRIC_EXPORT_INTERVAL` | The standard OpenTelemetry SDK settings (endpoint, protocol, headers, TLS, timeout); `.env.example` lists them |
 
 ### Warming up retrieval at startup (`RETRIEVAL_WARMUP`)
 
@@ -479,8 +481,9 @@ Only containers labelled `com.sme-chatbot.telemetry.job=chatbot` are shipped, so
 other workloads on the same host never land under this `job`. All three
 services in `docker-compose.yml` carry the label.
 
-Metrics and traces are not shipped yet. The application does not export
-OTLP, so the guide's OTLP pipelines would have nothing to forward.
+The same Alloy also receives the backend's OTLP metrics and logs when those
+are turned on; see [Exporting metrics and logs over OTLP](#exporting-metrics-and-logs-over-otlp).
+Traces are not shipped yet (#23).
 
 ### One-time setup
 
@@ -535,3 +538,112 @@ After editing `alloy/client.alloy`, validate it before restarting the agent:
 docker run --rm -v "$PWD/alloy:/etc/alloy:ro" grafana/alloy:v1.20.1 validate /etc/alloy
 docker compose restart alloy
 ```
+
+## Exporting metrics and logs over OTLP
+
+The backend (`chatbot-api` only) can push metrics and its log records over
+OTLP to any OpenTelemetry collector. Both are **off by default**:
+
+| Variable | Effect |
+| --- | --- |
+| `OTEL_METRICS_ENABLED=true` | Metrics: the `gen_ai.*` GenAI semantic conventions (pinned version in `src/sme_chatbot/telemetry/names.py`) plus `sme_chatbot.*` |
+| `OTEL_LOGS_ENABLED=true` | The Python log records the backend already writes, also sent over OTLP. stdout is unchanged |
+
+The rest is the standard OpenTelemetry SDK configuration, so any collector
+works: `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_PROTOCOL` (`http/protobuf`,
+the default, or `grpc`), `OTEL_EXPORTER_OTLP_HEADERS`, the TLS settings,
+per-signal overrides, `OTEL_SERVICE_NAME` (default `sme-chatbot-api`),
+`OTEL_RESOURCE_ATTRIBUTES` and `OTEL_METRIC_EXPORT_INTERVAL`. `.env.example`
+documents each of them.
+
+> **With Langfuse on, set TLS per signal.** Langfuse's trace exporter
+> (`LANGFUSE_ENABLED=true`) reads the same SDK: it sets its own endpoint,
+> headers and timeout, but takes the generic `OTEL_EXPORTER_OTLP_CERTIFICATE`,
+> `_CLIENT_CERTIFICATE`, `_CLIENT_KEY` and `_COMPRESSION` from the environment.
+> A collector CA set there would make it fail TLS to the Langfuse host. Use the
+> `OTEL_EXPORTER_OTLP_METRICS_*` / `_LOGS_*` forms instead.
+> `OTEL_SERVICE_NAME` and `OTEL_RESOURCE_ATTRIBUTES` also label its traces, which
+> is usually what you want.
+
+What is exported:
+
+- **Metrics.** Per LLM call: `gen_ai.client.inference.duration`,
+  `.time_to_first_chunk`, the `gen_ai.client.inference.usage.*_tokens` counters
+  and the per-call `gen_ai.client.inference.operation.*_tokens` histograms. Per
+  tool call: `gen_ai.execute_tool.duration`. Per request:
+  `gen_ai.invoke_agent.duration`, `sme_chatbot.chat.requests` (by domain and
+  outcome: `ok`, `round_limit`, `error`, `disconnected`) and
+  `sme_chatbot.chat.{setup,total,ttft,llm,tool,tool_wall}.duration`. Names are
+  fixed. A deployment tells itself apart with `OTEL_SERVICE_NAME` /
+  `OTEL_RESOURCE_ATTRIBUTES` (e.g. `deployment.environment.name=prod`).
+  Labels never carry a user id, matricola, message text, document id or SQL.
+  Token counts need the LLM server to report usage, which the backend asks
+  for on every call; a server that ignores the request yields none.
+- **Logs.** The same records as stdout, from the backend and from uvicorn.
+  User messages, answers and tool arguments are logged at `DEBUG` only, so
+  they leave the process only if `LOG_LEVEL=DEBUG`.
+
+A collector that is down or slow never slows or fails a chat: export runs on
+background threads with bounded queues, and each exporter's failures are
+printed at most once per 10 minutes. Shutdown waits at most 5 s for a final
+flush.
+
+### With the stack's Alloy
+
+The `alloy` service (see [Shipping logs to Loki](#shipping-logs-to-loki))
+receives OTLP on `alloy:4317` (gRPC) and `alloy:4318` (HTTP), on the compose
+network only. It forwards metrics, unchanged, as OTLP/HTTP to
+`METRICS_OTLP_URL`, and logs to the same Loki as the container logs. In `.env`,
+on top of the Loki block:
+
+```bash
+OTEL_METRICS_ENABLED=true
+OTEL_LOGS_ENABLED=true
+OTEL_EXPORTER_OTLP_ENDPOINT=http://alloy:4318
+OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=prod
+METRICS_OTLP_URL=https://otlp.example.com/otlp       # base URL; /v1/metrics is appended
+METRICS_OTLP_USERNAME=chatbot-agent
+METRICS_OTLP_PASSWORD=<the metrics write credential>
+```
+
+Then `docker compose up -d` (the profile is already on).
+
+OTLP log lines reach Loki as JSON (`body`, `severity`, `resources`,
+`instrumentation_scope`) under the usual labels (`job="chatbot"`,
+`service_name`, `brand`, `env`, `hostname`, `compose_service="chatbot-api"`)
+plus `level` and `exporter="OTLP"`.
+
+> **Warning: logs twice.** Alloy also scrapes every container's stdout. With
+> `OTEL_LOGS_ENABLED=true` each `chatbot-api` line therefore reaches Loki twice:
+> once as plain text from stdout, once as JSON over OTLP with
+> `exporter="OTLP"`. Either leave `OTEL_LOGS_ENABLED` off (stdout scraping
+> already ships the same records), or filter one copy out in your queries
+> (`{job="chatbot", compose_service="chatbot-api", exporter="OTLP"}` for the
+> OTLP copy only).
+
+Verify: `docker compose logs alloy` shows no `level=error` from
+`otelcol.exporter.otlphttp.metrics`. Metrics show up at the backend behind
+`METRICS_OTLP_URL` within one export interval (60 s by default). Their names
+there depend on that backend, e.g. Prometheus turns
+`sme_chatbot.chat.requests` into `sme_chatbot_chat_requests_total`.
+
+### Connecting your own collector
+
+Nothing in the backend depends on this stack's Alloy, Loki or Langfuse. Point
+it at your collector and turn on what you want:
+
+```bash
+OTEL_METRICS_ENABLED=true
+OTEL_LOGS_ENABLED=true
+OTEL_EXPORTER_OTLP_ENDPOINT=https://otel-collector.example.com:4318
+OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<token>
+OTEL_SERVICE_NAME=acme-chatbot
+OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=staging
+```
+
+For gRPC, set `OTEL_EXPORTER_OTLP_PROTOCOL=grpc` and the `:4317` endpoint.
+Leave the `alloy` service off (no `observability` profile) unless you also
+want its container log shipping. Renaming metrics, if you need it, belongs in
+your collector: the backend's names are fixed so shared dashboards work for
+every deployment.
+

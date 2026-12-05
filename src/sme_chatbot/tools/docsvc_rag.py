@@ -337,8 +337,8 @@ def search_documents(
 
 def _search(query, n_results, identity, category, serial, customer, language) -> list:
     where = build_where(identity, category=category, serial=serial, customer=customer, language=language)
-    # Not ``where``: with a scope it lists every permitted machine, on every search.
-    logger.info(
+    # DEBUG: the query text. Not ``where``: with a scope it lists every permitted machine.
+    logger.debug(
         "search_documents: %r (n=%d, permitted_serials=%s)",
         query,
         n_results,
@@ -451,7 +451,7 @@ def read_pages(
         return {"error": "pages must not be empty"}
 
     doc_where = _and(build_where(identity), {"filename": filename})
-    logger.info("read_pages: %r pages=%r printed=%s", filename, wanted, printed)
+    logger.debug("read_pages: %r pages=%r printed=%s", filename, wanted, printed)  # document name: DEBUG
 
     requested = {p: p for p in wanted}
     if printed:
@@ -517,7 +517,9 @@ def _is_known_serial(serial: str) -> bool:
     try:
         return bool(_collection.get(where={"serial": serial.lower()}, limit=1)["ids"])
     except Exception:  # broad on purpose: scoping is best-effort, never fatal
-        logger.exception("serial lookup failed for %r", serial)
+        # The matricola comes from the conversation: DEBUG only, like every tool argument.
+        logger.exception("serial lookup failed")
+        logger.debug("serial lookup failed for %r", serial)
         return False
 
 

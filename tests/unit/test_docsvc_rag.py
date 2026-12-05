@@ -459,7 +459,8 @@ def test_lexical_path_never_returns_a_chunk_outside_identity(docsvc_rag_module, 
 def test_a_search_logs_the_number_of_permitted_machines_not_the_list(docsvc_rag_module, monkeypatch, caplog):
     _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_MANUAL_CHUNKS)
     machines = [f"9{i:04d}" for i in range(500)]
-    with caplog.at_level("INFO", logger=docsvc_rag_module.logger.name):
+    # DEBUG: the search line carries the query, so it is never logged above it (#22).
+    with caplog.at_level("DEBUG", logger=docsvc_rag_module.logger.name):
         docsvc_rag_module.search_documents("produzione", identity=RequestIdentity(permitted_serials=machines))
     assert "permitted_serials=500" in caplog.text
     assert "90123" not in caplog.text

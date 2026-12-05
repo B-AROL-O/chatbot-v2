@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterator
+from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -22,6 +24,46 @@ import sme_chatbot.api.auth as auth_mod
 import sme_chatbot.api.main as main_mod
 from sme_chatbot import config
 from sme_chatbot.core.events import ChatEvent
+
+# --- A fake OpenAI client, for tests that run the real stream_chat -----------------------
+
+
+def llm_chunk(content=None, tool_calls=None, finish_reason=None):
+    """One chat-completions stream chunk."""
+    delta = SimpleNamespace(content=content, tool_calls=tool_calls)
+    return SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason=finish_reason)], usage=None, model=None)
+
+
+def usage_chunk(prompt_tokens, completion_tokens):
+    """The final chunk ``stream_options={"include_usage": True}`` adds."""
+    usage = SimpleNamespace(prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)
+    return SimpleNamespace(choices=[], usage=usage, model="served-model-0613")
+
+
+def tool_call(name, arguments='{"query": "x"}'):
+    """``tool_calls`` for :func:`llm_chunk`: one complete call."""
+    return [SimpleNamespace(index=0, id="call_1", function=SimpleNamespace(name=name, arguments=arguments))]
+
+
+class FakeLLM:
+    """Answers each ``create`` with the next round's chunks, or raises it if it is an exception."""
+
+    def __init__(self, rounds):
+        self._rounds = list(rounds)
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+    def _create(self, **_kwargs):
+        round_ = self._rounds.pop(0)
+        if isinstance(round_, Exception):
+            raise round_
+        return iter(round_)
+
+
+@pytest.fixture()
+def stub_manuals_dispatch(monkeypatch):
+    """The manuals tools without Chroma: every call answers ``{}`` at once."""
+    domain = main_mod.DOMAINS["sample_manuals"]
+    monkeypatch.setitem(main_mod.DOMAINS, "sample_manuals", replace(domain, dispatch=lambda name, args: "{}"))
 
 
 @pytest.fixture(autouse=True)
@@ -47,11 +89,15 @@ def _clean_config(monkeypatch):
     monkeypatch.setattr(config, "LANGFUSE_BASE_URL", "", raising=False)
     monkeypatch.setattr(config, "LANGFUSE_PUBLIC_KEY", "", raising=False)
     monkeypatch.setattr(config, "LANGFUSE_SECRET_KEY", "", raising=False)
+    monkeypatch.setattr(config, "OTEL_METRICS_ENABLED", False, raising=False)
+    monkeypatch.setattr(config, "OTEL_LOGS_ENABLED", False, raising=False)
     monkeypatch.setattr(config, "APP_VERSION", "test-version", raising=False)
     # The OpenAI client is a lazily-built module-level singleton in main.py;
     # reset it so every test rebuilds it against the patched config above
     # rather than reusing whatever the first test in the session produced.
     monkeypatch.setattr(main_mod, "_client", None, raising=False)
+    # Same for the metrics recorder (a no-op unless a test installs one).
+    monkeypatch.setattr(main_mod, "_recorder", None, raising=False)
     yield
 
 

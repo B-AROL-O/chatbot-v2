@@ -115,9 +115,21 @@ def _to_params(gen_params: dict) -> dict:
     return params
 
 
-def _chunk(content=None, tool_calls=None, finish_reason=None):
+def _chunk(content=None, tool_calls=None, finish_reason=None, usage=None, model=None):
     delta = SimpleNamespace(content=content, tool_calls=tool_calls)
-    return SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason=finish_reason)])
+    return SimpleNamespace(
+        choices=[SimpleNamespace(delta=delta, finish_reason=finish_reason)], usage=usage, model=model
+    )
+
+
+def _final_chunk(response, finish_reason: str):
+    """The last chunk of a Responses stream, carrying its usage in chat-completions names."""
+    usage = getattr(response, "usage", None)
+    if usage is not None:
+        usage = SimpleNamespace(
+            prompt_tokens=getattr(usage, "input_tokens", None), completion_tokens=getattr(usage, "output_tokens", None)
+        )
+    return _chunk(finish_reason=finish_reason, usage=usage, model=getattr(response, "model", None))
 
 
 def _tool_call(index: int, id_=None, name=None, arguments=None):
@@ -150,16 +162,16 @@ def _responses_stream(client, model, messages, tools, gen_params) -> Iterator:
                 calls[event.output_index] = True
                 yield _chunk(tool_calls=[_tool_call(event.output_index, arguments=event.item.arguments)])
         elif kind == "response.completed":
-            yield _chunk(finish_reason="tool_calls" if calls else "stop")
+            yield _final_chunk(event.response, "tool_calls" if calls else "stop")
         elif kind == "response.incomplete":
             details = event.response.incomplete_details
             reason = getattr(details, "reason", None)
             if reason == "max_output_tokens":
-                yield _chunk(finish_reason="length")
+                yield _final_chunk(event.response, "length")
             elif reason == "content_filter":
-                yield _chunk(finish_reason="content_filter")
+                yield _final_chunk(event.response, "content_filter")
             else:
-                yield _chunk(finish_reason="tool_calls" if calls else "stop")
+                yield _final_chunk(event.response, "tool_calls" if calls else "stop")
         elif kind == "response.failed":
             error = event.response.error
             raise ResponsesStreamError(

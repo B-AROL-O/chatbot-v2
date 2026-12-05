@@ -81,11 +81,14 @@ services:
   # ── Log shipper (Grafana Alloy) — opt-in, profile "observability" ──────
   # Ships the logs of this stack's containers (those labelled
   # com.sme-chatbot.telemetry.job=chatbot) to the shared Loki at
-  # LOKI_URL (set in .env), under job="chatbot". Setup and
+  # LOKI_URL (set in .env), under job="chatbot". Also receives OTLP from
+  # chatbot-api on alloy:4317 (gRPC) / alloy:4318 (HTTP), on the compose
+  # network only: point OTEL_EXPORTER_OTLP_ENDPOINT at it in .env, and it
+  # forwards metrics to METRICS_OTLP_URL and logs to Loki. Setup and
   # verification in docs/procedures/docker-deployment.md "Shipping logs to
-  # Loki". Not started by a plain `docker compose up` — enable it with
-  # COMPOSE_PROFILES=observability in .env. The ./alloy directory must sit
-  # next to this file on the host.
+  # Loki" and "Exporting metrics and logs over OTLP". Not started by a plain
+  # `docker compose up` — enable it with COMPOSE_PROFILES=observability in
+  # .env. The ./alloy directory must sit next to this file on the host.
   alloy:
     image: grafana/alloy:v1.20.1
     profiles: [observability]
@@ -108,6 +111,11 @@ services:
       LOKI_URL: ${LOKI_URL:-}
       INGEST_USERNAME: ${INGEST_USERNAME:-}
       INGEST_PASSWORD: ${INGEST_PASSWORD:-}
+      # Where chatbot-api's OTLP metrics go (base URL; /v1/metrics is appended).
+      # Unset, metrics that reach Alloy are dropped with an error in its logs.
+      METRICS_OTLP_URL: ${METRICS_OTLP_URL:-}
+      METRICS_OTLP_USERNAME: ${METRICS_OTLP_USERNAME:-}
+      METRICS_OTLP_PASSWORD: ${METRICS_OTLP_PASSWORD:-}
     labels:
       com.sme-chatbot.telemetry.job: chatbot
     restart: unless-stopped

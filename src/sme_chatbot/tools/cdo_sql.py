@@ -84,7 +84,7 @@ def query_cdo_db(sql: str) -> dict:
     if not DB_PATH.exists():
         return {"error": f"Database not found at {DB_PATH}."}
 
-    logger.info("query_cdo_db: %s", sql)
+    logger.debug("query_cdo_db: %s", sql)  # SQL text: DEBUG only
     try:
         # Read-only connection as a second line of defence.
         con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
@@ -96,7 +96,9 @@ def query_cdo_db(sql: str) -> dict:
         finally:
             con.close()
     except sqlite3.Error as exc:
-        logger.warning("SQL error: %s", exc)
+        # sqlite's message can quote the model's SQL (literals included): DEBUG only.
+        logger.warning("SQL error (%s)", type(exc).__name__)
+        logger.debug("SQL error: %s", exc)
         return {"error": f"SQL error: {exc}"}
 
     truncated = len(rows) > MAX_ROWS
