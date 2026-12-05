@@ -46,9 +46,17 @@ def open_stream(
     """Start one streaming LLM call; yields chat-completions-shaped chunks either way."""
     if llm_api == RESPONSES:
         return _responses_stream(client, model, messages, tools, gen_params)
+    # Without include_usage a streamed completion carries no token counts, so
+    # Langfuse records the call with zero usage and no cost. The usage arrives
+    # in a final chunk with empty `choices`, which the chat loop already skips.
+    stream_options = {"include_usage": True}
     if tools is None:
-        return client.chat.completions.create(model=model, messages=messages, stream=True, **gen_params)
-    return client.chat.completions.create(model=model, messages=messages, tools=tools, stream=True, **gen_params)
+        return client.chat.completions.create(
+            model=model, messages=messages, stream=True, stream_options=stream_options, **gen_params
+        )
+    return client.chat.completions.create(
+        model=model, messages=messages, tools=tools, stream=True, stream_options=stream_options, **gen_params
+    )
 
 
 def _to_input(messages: list[dict]) -> list[dict]:

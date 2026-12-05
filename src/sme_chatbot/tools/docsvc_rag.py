@@ -337,7 +337,13 @@ def search_documents(
 
 def _search(query, n_results, identity, category, serial, customer, language) -> list:
     where = build_where(identity, category=category, serial=serial, customer=customer, language=language)
-    logger.info("search_documents: %r (n=%d, where=%r)", query, n_results, where)
+    # Not ``where``: with a scope it lists every permitted machine, on every search.
+    logger.info(
+        "search_documents: %r (n=%d, permitted_serials=%s)",
+        query,
+        n_results,
+        "all" if identity.permitted_serials is None else len(identity.permitted_serials),
+    )
     k = max(n_results, _CANDIDATES)
     dense = _dense_hits(query, where, k if _get_lexical() else n_results)
     lexical = _lexical_hits(query, where, k)
@@ -515,24 +521,49 @@ def _is_known_serial(serial: str) -> bool:
         return False
 
 
-def resolve_serial(message: str, history: list[dict] | None = None) -> str | None:
+def resolve_serial(
+    message: str, history: list[dict] | None = None, permitted_serials: list[str] | None = None
+) -> str | None:
     """The one matricola the conversation is about, or ``None``.
 
     Looks at the current message first, then earlier user turns (latest
     first). A candidate counts only if the library has documents tagged with
     it, so "20000 ore" style quantities that slip past the regex are dropped.
     Two different known serials in the same message is ambiguous: ``None``.
+    With ``permitted_serials`` (the request's scope), a candidate outside it
+    is ignored before the library is asked, so the answer never reveals
+    whether another machine has documents. A turn left with no candidate falls
+    through to the earlier turns like any other, so a stray quantity ("e dopo
+    10000 cicli?") does not unbind the machine; ``out_of_scope_serials`` lets
+    the caller tell the model that the message named something else.
     """
+    allowed = None if permitted_serials is None else {s.lower() for s in permitted_serials}
     turns = [message] + [
         m.get("content") or "" for m in reversed(history or []) if m.get("role") == "user"
     ]
     for turn in turns:
-        known = [s for s in detect_serials(turn)[:_MAX_SERIAL_LOOKUPS] if _is_known_serial(s)]
+        candidates = detect_serials(turn)
+        if allowed is not None:
+            candidates = [s for s in candidates if s.lower() in allowed]
+        known = [s for s in candidates[:_MAX_SERIAL_LOOKUPS] if _is_known_serial(s)]
         if len(known) == 1:
             return known[0]
         if len(known) > 1:
             return None
     return None
+
+
+def out_of_scope_serials(message: str, permitted_serials: list[str] | None) -> list[str]:
+    """Candidates in ``message`` that the scope drops (none without a scope).
+
+    No library lookup: the answer must not depend on whether the machine
+    exists, or a user could probe for other machines. Quantities such as
+    "10000" show up here too; the prompt note that uses this is worded for that.
+    """
+    if permitted_serials is None:
+        return []
+    allowed = {s.lower() for s in permitted_serials}
+    return [s for s in detect_serials(message) if s.lower() not in allowed][:_MAX_SERIAL_LOOKUPS]
 
 
 TOOL_DEFINITIONS = [

@@ -21,7 +21,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from sme_chatbot import config
 from sme_chatbot.api.auth import get_identity
-from sme_chatbot.api.schemas import ChatRequest, ChatResponse
+from sme_chatbot.api.schemas import ChatRequest, ChatResponse, ChatScope
 from sme_chatbot.api.schemas import Citation as CitationSchema
 from sme_chatbot.api.streaming import error_sse, event_to_sse
 from sme_chatbot.core.chat import stream_chat
@@ -112,6 +112,7 @@ def create_app() -> FastAPI:
             "pre_search_results": config.CHAT_PRE_SEARCH_RESULTS,
             "tool_concurrency": config.CHAT_TOOL_CONCURRENCY,
             "auth_mode": config.AUTH_MODE,
+            "require_scope": config.REQUIRE_SCOPE,
             "domains": sorted(DOMAINS.keys()),
         }
 
@@ -125,9 +126,10 @@ def create_app() -> FastAPI:
                 status_code=422, detail=f"Unknown domain: {req.domain!r}"
             )
 
+        identity = _apply_scope(identity, req.scope)
         history = [m.model_dump() for m in req.history]
         setup_started = time.perf_counter()
-        if domain.key == "documents":
+        if domain.key == config.DOCUMENTS_DOMAIN_KEY:
             # Per-request: binds the caller's identity into the tools (the
             # access gate) and the matricola named in the conversation.
             domain = documents_domain_for(identity, req.message, history)
@@ -177,6 +179,20 @@ def create_app() -> FastAPI:
         return _collect_response(run_chat(), domain.key, identity, req.message, setup_ms)
 
     return app
+
+
+def _apply_scope(identity: RequestIdentity, scope: ChatScope | None) -> RequestIdentity:
+    """Bind the request's ``scope`` into the identity the tools filter by.
+
+    With no scope, ``REQUIRE_SCOPE`` decides: off leaves the identity as auth
+    resolved it; on fails closed with an empty machine list, so a client that
+    forgets the scope gets no documents rather than every document.
+    """
+    if scope is not None:
+        return replace(identity, permitted_serials=list(scope.machines))
+    if config.REQUIRE_SCOPE:
+        return replace(identity, permitted_serials=[])
+    return identity
 
 
 def _add_setup_ms(usage: dict, setup_ms: int) -> None:

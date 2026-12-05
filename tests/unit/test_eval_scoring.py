@@ -169,6 +169,44 @@ def test_find_numbers_reads_units_next_to_the_number():
     assert [(t.value, t.unit) for t in find_numbers("47 Nm e 8 ore")] == [("47", "nm"), ("8", "h")]
 
 
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ("Temperatura: **15–40 °C**", [("15", None), ("40", "°c")]),  # en dash
+        ("15-40 °C", [("15", None), ("40", "°c")]),  # hyphen, but a unit follows
+        ("1–2 mm", [("1", None), ("2", "mm")]),
+        ("tra 0,5-1,2 bar", [("0.5", None), ("1.2", "bar")]),
+        ("15—40 °C", [("15", None), ("40", "°c")]),  # em dash
+        ("15−40 °C", [("15", None), ("40", "°c")]),  # minus sign
+        ("da 15-40", [("15", None), ("40", None)]),  # range word, no unit
+        # The spaced form, which always worked, gives the same result.
+        ("15 - 40 °C", [("15", None), ("40", "°c")]),
+    ],
+)
+def test_a_dashed_range_in_an_answer_yields_both_ends(answer, expected):
+    """chatbot-core#13: `15–40 °C` used to yield no number, so both ends were missed."""
+    assert [(t.value, t.unit) for t in find_numbers(answer)] == expected
+
+
+@pytest.mark.parametrize("answer", ["codice 12-345", "TC-200", "A2-70", "2006/42", "90001_manual", "rif. 4-2-1 mm"])
+def test_codes_still_yield_no_number(answer):
+    """A hyphen with no unit after it and no range word before it stays a code."""
+    assert find_numbers(answer) == []
+
+
+def test_a_dashed_range_in_the_answer_key_still_makes_no_anchor():
+    """Answers only: reading a key's `15-40` as values could invent an anchor."""
+    assert extract_value_anchors("Temperatura 15-40 °C") == []
+
+
+def test_an_answer_writing_a_range_with_a_dash_matches_the_anchor_of_its_lower_end():
+    """The real case: the key says `15÷40 °C`, the answer `15–40 °C`; it was scored P."""
+    anchors = {a.value: a for a in extract_value_anchors("Temperatura ambiente: 15÷40 °C")}
+    answer = "Temperatura ambiente: **15–40 °C**"
+    assert anchor_matches(anchors["15"], answer) is not None
+    assert anchor_matches(anchors["40"], answer) is not None
+
+
 def test_an_answer_may_write_an_italian_decimal_in_english_notation():
     """`0.37` in an answer must still satisfy the key's `0,37` (plan WP4).
 
@@ -532,3 +570,32 @@ def test_an_empty_answer_is_n_and_says_so_in_its_own_words():
 def test_anchor_matches_accepts_a_prebuilt_number_list():
     anchor = Anchor(kind="value", text="47 Nm", value="47", unit="nm")
     assert anchor_matches(anchor, "irrelevant", find_numbers("la coppia è 47 Nm")) == "47 nm"
+
+
+# ---------------------------------------------------------------------------
+# judge_required
+# ---------------------------------------------------------------------------
+
+
+def test_judge_required_item_stays_undetermined_even_when_the_rubric_would_score_it():
+    """The rubric checks coverage, not order: a cycle must go to the judge."""
+    item = make_item(risposta_attesa="Le tappe del ciclo.", required=("orientatore", "disco"), judge_required=True)
+    scores = score_item(item, "L'orientatore e il disco lavorano in sequenza.", [])
+    assert scores.verdict == "?"
+    assert "judge required" in scores.verdict_reasons[0]
+    assert "rubric alone would say S" in scores.verdict_reasons[0]
+
+
+def test_judge_required_does_not_mask_an_empty_answer_or_a_forbidden_hit():
+    item = make_item(required=("disco",), forbidden=("pinza",), judge_required=True)
+    assert score_item(item, "", []).verdict == "N"
+    assert score_item(item, "Il disco e la pinza.", []).verdict == "N"
+
+
+def test_is_scorable_names_exactly_the_items_that_roll_up_to_unknown_without_a_judge():
+    bare = make_item(risposta_attesa="Sintesi senza numeri.")
+    assert not bare.is_scorable
+    assert score_item(bare, "Una risposta.", []).verdict == "?"
+    assert make_item(risposta_attesa="1400 kg.").is_scorable
+    assert make_item(required=("cono",)).is_scorable
+    assert make_item(judge_required=True).is_scorable
