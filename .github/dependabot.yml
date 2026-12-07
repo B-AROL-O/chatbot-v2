@@ -17,6 +17,12 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    ignore:
+      # Hold the base image on Python 3.14: onnxruntime (via chromadb and
+      # pymupdf) ships no cp315 wheels yet, so the 3.15 image fails at
+      # `uv sync` (see PR #1). Drop this once a cp315 wheel is on PyPI.
+      - dependency-name: "python"
+        versions: [">= 3.15"]
 
   # Devcontainer image
   - package-ecosystem: "docker"
