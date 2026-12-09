@@ -159,7 +159,7 @@ def test_exporter_class_rejects_an_unknown_protocol(factory):
 
 _SETUP = """
 import json, time
-from opentelemetry import _logs, metrics
+from opentelemetry import logs, metrics
 from sme_chatbot.telemetry.setup import setup_telemetry
 first = setup_telemetry()
 second = setup_telemetry()
@@ -170,7 +170,7 @@ if mp:
     metrics.get_meter("test").create_counter("test.counter").add(1)
 if lp:
     import logging
-    from opentelemetry.sdk._logs import LoggingHandler
+    from opentelemetry.instrumentation.logging.handler import LoggingHandler
     log = logging.getLogger("test.otlp")
     log.addHandler(LoggingHandler(logger_provider=lp))
     log.warning("one record")
@@ -179,7 +179,7 @@ clean = first.shutdown(timeout_s=1.0)
 print(json.dumps({
     "same": first is second,
     "global_meter": mp is not None and metrics.get_meter_provider() is mp,
-    "global_logger": lp is not None and _logs.get_logger_provider() is lp,
+    "global_logger": lp is not None and logs.get_logger_provider() is lp,
     "resource": dict(mp._sdk_config.resource.attributes) if mp else None,
     "shutdown_s": time.monotonic() - started,
     "clean": clean,
@@ -252,7 +252,7 @@ def test_fastapi_exports_no_metrics_or_logs_of_its_own():
         """
 import json
 from fastapi.testclient import TestClient
-from opentelemetry import _logs, metrics
+from opentelemetry import logs, metrics
 from opentelemetry.sdk._logs import LoggerProvider
 from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 from opentelemetry.sdk.metrics import MeterProvider
@@ -263,7 +263,7 @@ metrics.set_meter_provider(MeterProvider(metric_readers=[reader]))
 log_exporter = InMemoryLogRecordExporter()
 logger_provider = LoggerProvider()
 logger_provider.add_log_record_processor(SimpleLogRecordProcessor(log_exporter))
-_logs.set_logger_provider(logger_provider)
+logs.set_logger_provider(logger_provider)
 
 from sme_chatbot.api.main import create_app
 client = TestClient(create_app(), raise_server_exceptions=False)
