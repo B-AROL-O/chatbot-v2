@@ -1,7 +1,7 @@
 # b-arol-o/chatbot-v2
 
 | Key | Value |
-|---|---|
+| --- | --- |
 | base | main |
 | language | English |
 | copilot | ask |
@@ -13,7 +13,7 @@
 ## Reviewers
 
 | Handle | Reviews best |
-|---|---|
+| --- | --- |
 | `aleche28` | telemetry / OTLP export (`src/sme_chatbot/telemetry/`, `alloy/`) |
 
 ## Notes
