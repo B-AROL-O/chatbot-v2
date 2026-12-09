@@ -26,7 +26,7 @@ import time
 import uuid
 from dataclasses import dataclass
 
-from opentelemetry import _logs as otel_logs
+from opentelemetry import logs as otel_logs
 from opentelemetry import metrics as otel_metrics
 from opentelemetry.instrumentation.logging.handler import LoggingHandler
 from opentelemetry.sdk._logs import LoggerProvider

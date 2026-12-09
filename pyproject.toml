@@ -22,12 +22,12 @@ dependencies = [
     # Optional OTLP export of metrics and logs (src/sme_chatbot/telemetry, issue #22).
     # Already in the lock through langfuse and chromadb; declared here because the
     # backend imports them itself.
-    "opentelemetry-exporter-otlp-proto-grpc>=1.45",
-    "opentelemetry-exporter-otlp-proto-http>=1.45",
-    # The OTLP logging handler (the SDK's own is deprecated). Released in step with the
+    "opentelemetry-exporter-otlp-proto-grpc>=1.46",
+    "opentelemetry-exporter-otlp-proto-http>=1.46",
+    # The OTLP logging handler (the SDK's own was removed in 1.46). Released in step with the
     # SDK: each version pins the SDK's opentelemetry-semantic-conventions release.
-    "opentelemetry-instrumentation-logging>=0.66b1",
-    "opentelemetry-sdk>=1.45",
+    "opentelemetry-instrumentation-logging>=0.67b1",
+    "opentelemetry-sdk>=1.46",
     # PyMuPDF 2.x ships the `pymupdf4llm` module inside the `pymupdf` wheel;
     # the `pymupdf4llm` 2.x distribution on PyPI is an empty shim with no
     # dependencies, so depending on it alone installs neither module.
