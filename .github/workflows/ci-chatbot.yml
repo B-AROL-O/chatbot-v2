@@ -3,8 +3,8 @@ name: CI Chatbot
 # Test on pull requests into the default branch (main or dev-v2), and on it once
 # commits land, so the commit a release tag points at carries a CI Chatbot
 # run of its own.
-# Path-filtered to the chatbot backend, frontend, its tests, and the
-# packaging/image inputs.
+# Path-filtered to the chatbot backend, frontend, its tests, the
+# packaging/image inputs, and the release-notes script the tests cover.
 on:
   push:
     branches: [dev-v2, main]
@@ -16,6 +16,7 @@ on:
       - 'pyproject.toml'
       - 'uv.lock'
       - 'Dockerfile'
+      - 'scripts/release_notes_image.sh'
       - '.github/workflows/ci-chatbot.yml'
   pull_request:
     branches: [dev-v2, main]
@@ -27,6 +28,7 @@ on:
       - 'pyproject.toml'
       - 'uv.lock'
       - 'Dockerfile'
+      - 'scripts/release_notes_image.sh'
       - '.github/workflows/ci-chatbot.yml'
 
 permissions:

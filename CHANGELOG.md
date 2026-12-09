@@ -3,7 +3,13 @@
 Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 [GitHub Releases page](https://github.com/B-AROL-O/chatbot-v2/releases).
 
-## Unreleased
+## 2.2.1 — 2026-12-09
+
+- The GitHub Release now ends with a **Container image** section: the image
+  tag, the `docker pull` command and the multi-platform digest
+- Dependency updates: openai 3.65.0, uvicorn 0.55.0
+
+## 2.2.0 — 2026-12-05
 
 All new settings are off by default.
 
