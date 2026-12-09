@@ -179,10 +179,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      # for scripts/release_notes_image.sh
+      - name: Checkout
+        uses: actions/checkout@v7
+
       - name: Download digests
         uses: actions/download-artifact@v8
         with:
-          path: digests
+          path: ${{ runner.temp }}/digests
           pattern: digest-*
           merge-multiple: true
 
@@ -197,6 +201,7 @@ jobs:
           echo "$GH_TOKEN" | docker login "$REGISTRY" -u "$GITHUB_ACTOR" --password-stdin
 
       - name: Tag the multi-platform image
+        id: tag
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
@@ -205,7 +210,7 @@ jobs:
           OWNER="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
           IMG="ghcr.io/${OWNER}/${IMAGE_NAME}"
           EXPECTED="$(tr ',' '\n' <<<"${PLATFORMS}" | wc -l)"
-          FOUND="$(find digests -type f | wc -l)"
+          FOUND="$(find "${RUNNER_TEMP}/digests" -type f | wc -l)"
           if [ "$FOUND" -ne "$EXPECTED" ]; then
             echo "::error::Expected ${EXPECTED} platform digests (${PLATFORMS}), got ${FOUND}"
             exit 1
@@ -217,16 +222,20 @@ jobs:
             TAGS+=(-t "${IMG}:latest")
           fi
           SOURCES=()
-          for f in digests/*; do SOURCES+=("${IMG}@sha256:$(basename "$f")"); done
+          for f in "${RUNNER_TEMP}"/digests/*; do SOURCES+=("${IMG}@sha256:$(basename "$f")"); done
           docker buildx imagetools create "${TAGS[@]}" \
             --annotation "index:org.opencontainers.image.description=${IMAGE_DESCRIPTION}" \
             "${SOURCES[@]}"
           docker buildx imagetools inspect "${IMG}:${VERSION}"
-          # The summary above does not print index annotations, so read the
-          # raw index. A warning, not a failure: the image is already tagged,
-          # and a missing description is cosmetic.
-          GOT="$(docker buildx imagetools inspect --raw "${IMG}:${VERSION}" \
-                 | jq -r '.annotations["org.opencontainers.image.description"] // empty')"
+          # The index as JSON, read once: its digest (the one that pulls every
+          # platform) for the release notes, and its annotations, which the
+          # summary above does not print.
+          INDEX="$(docker buildx imagetools inspect "${IMG}:${VERSION}" --format '{{json .Manifest}}')"
+          echo "image=${IMG}" >> "$GITHUB_OUTPUT"
+          echo "digest=$(jq -r .digest <<<"$INDEX")" >> "$GITHUB_OUTPUT"
+          # A warning, not a failure: the image is already tagged, and a
+          # missing description is cosmetic.
+          GOT="$(jq -r '.annotations["org.opencontainers.image.description"] // empty' <<<"$INDEX")"
           if [ "$GOT" = "${IMAGE_DESCRIPTION}" ]; then
             echo "Index description annotation: ${GOT}"
           else
@@ -259,3 +268,14 @@ jobs:
           fi
           # Archive fallback additionally:
           # gh release upload "$TAG" "${IMAGE_NAME}-${VERSION}.tar.gz" --clobber
+
+      # Pull command and digest, appended to the notes: see the script.
+      - name: Add the image to the release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          IMAGE: ${{ steps.tag.outputs.image }}
+          DIGEST: ${{ steps.tag.outputs.digest }}
+        run: |
+          export GH_HOST="${GITHUB_SERVER_URL#https://}"
+          scripts/release_notes_image.sh "${GITHUB_REF_NAME}" "${IMAGE}" "${DIGEST}" "${PLATFORMS}"
