@@ -183,6 +183,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      # Into the runner's temp directory, outside the checkout. The runner
+      # sets it for every job; `with:` inputs are not run through a shell,
+      # so here it is the `runner.temp` expression: a literal
+      # `$RUNNER_TEMP` would create a directory of that name. `run:` steps
+      # read the same directory from the RUNNER_TEMP environment variable.
       - name: Download digests
         uses: actions/download-artifact@v8
         with:
@@ -209,6 +214,7 @@ jobs:
           set -euo pipefail
           OWNER="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
           IMG="ghcr.io/${OWNER}/${IMAGE_NAME}"
+          # RUNNER_TEMP: set by the runner, where `Download digests` put them
           EXPECTED="$(tr ',' '\n' <<<"${PLATFORMS}" | wc -l)"
           FOUND="$(find "${RUNNER_TEMP}/digests" -type f | wc -l)"
           if [ "$FOUND" -ne "$EXPECTED" ]; then
