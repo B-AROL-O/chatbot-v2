@@ -66,17 +66,25 @@ def _fetch_jwks() -> dict:
     # A body that is not a JWKS (an HTML error page from a proxy, say) is a failed download
     # like any other: an httpx.HTTPError, so the request gets the same 401 as the requests
     # waiting on this download, not a 500.
+    # The parser's own message stays on the chained exception (logged), out of the error text.
     try:
         jwks = resp.json()
     except ValueError as exc:
-        raise httpx.DecodingError(f"JWKS response is not JSON: {exc}") from exc
-    if not isinstance(jwks, dict) or not isinstance(jwks.get("keys"), list):
-        raise httpx.DecodingError("JWKS response has no 'keys' list")
+        raise httpx.DecodingError("JWKS response is not JSON", request=resp.request) from exc
+    keys = jwks.get("keys") if isinstance(jwks, dict) else None
+    # Every entry an object too: a cached {"keys": [null]} would crash every jwt request in
+    # _find_key, a 500 for the whole TTL.
+    if not isinstance(keys, list) or not all(isinstance(k, dict) for k in keys):
+        raise httpx.DecodingError("JWKS response has no 'keys' list of key objects", request=resp.request)
     return jwks
 
 
+class _JwksUnavailable(httpx.TransportError):
+    """A request turned away because of another request's failed download, not its own."""
+
+
 def _jwks_unavailable(error: str) -> httpx.TransportError:
-    return httpx.TransportError(f"JWKS unavailable (last attempt failed: {error})")
+    return _JwksUnavailable(f"JWKS unavailable (last attempt failed: {error})")
 
 
 def _get_jwks(force_refresh: bool = False) -> dict:
@@ -114,6 +122,14 @@ def _get_jwks(force_refresh: bool = False) -> dict:
         error = f"{type(exc).__name__}: {exc}"
         with _jwks_lock:
             _jwks_attempt_time, _jwks_error, _jwks_inflight = time.monotonic(), error, None
+            stale = _jwks_cache
+        if stale is not None and isinstance(exc, Exception):
+            # A failed refresh keeps serving the keys we have, to this request and the ones
+            # waiting on it, as the backoff branch above does: an upstream glitch when the TTL
+            # runs out must not reject valid tokens.
+            logger.warning("JWKS refresh failed (%s); still using the cached keys", error)
+            pending.set_result(stale)
+            return stale
         pending.set_result(error)
         raise  # the leader's own exception, raised once
     with _jwks_lock:
@@ -156,10 +172,16 @@ def _validate_jwt(token: str) -> dict:
             jwks = _get_jwks(force_refresh=True)
             key = _find_key(jwks, kid)
     except httpx.HTTPError as exc:
-        logger.exception("Failed to fetch Entra JWKS")
+        if isinstance(exc, _JwksUnavailable):
+            # Another request's failure, already logged with its traceback by that request:
+            # one line here, or an outage would log one traceback per rejected request.
+            logger.warning("Rejected a token: %s", exc)
+        else:
+            logger.exception("Failed to fetch Entra JWKS")
+        # A fixed text: the cause is in the log, not for the caller.
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Could not fetch signing keys: {exc}",
+            detail="Could not fetch signing keys",
         ) from exc
 
     if key is None:

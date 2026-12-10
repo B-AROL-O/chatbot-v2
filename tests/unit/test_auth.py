@@ -429,7 +429,7 @@ def test_requests_waiting_on_a_failed_download_each_get_their_own_error(jwks, mo
 
 @pytest.mark.parametrize(
     "body",
-    ["<html>502 Bad Gateway</html>", "[]", '{"not_keys": 1}', '{"keys": "nope"}'],
+    ["<html>502 Bad Gateway</html>", "[]", '{"not_keys": 1}', '{"keys": "nope"}', '{"keys": [null]}', '{"keys": [1]}'],
 )
 def test_a_jwks_response_that_is_not_a_key_set_is_a_401(jwks, monkeypatch, body):
     """The downloading request gets a 401 like the requests waiting on it, never a 500."""
@@ -444,6 +444,92 @@ def test_a_jwks_response_that_is_not_a_key_set_is_a_401(jwks, monkeypatch, body)
 
     assert "signing keys" in _rejected(_token())  # the download itself
     assert "signing keys" in _rejected(_token())  # inside the backoff: the remembered failure
+
+
+def _serve_body(monkeypatch, body: str, gate: threading.Event | None = None):
+    """The real ``_fetch_jwks`` against a JWKS endpoint answering 200 with ``body``."""
+    import httpx
+
+    def _get(url, timeout):
+        if gate is not None:
+            gate.wait(5)
+        return httpx.Response(200, text=body, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(auth, "_fetch_jwks", _real_fetch_jwks)
+    monkeypatch.setattr(auth.httpx, "get", _get)
+
+
+def test_a_bad_jwks_body_raises_a_complete_httpx_error(monkeypatch):
+    """``request`` is set like on any httpx.HTTPError, and the parser's text is not in the message."""
+    import httpx
+
+    _serve_body(monkeypatch, "<html>oops</html>")
+    with pytest.raises(httpx.DecodingError) as exc:
+        auth._fetch_jwks()
+    assert exc.value.request.url.host == "login.microsoftonline.com"
+    assert str(exc.value) == "JWKS response is not JSON"
+    assert "Expecting value" in str(exc.value.__cause__)
+
+
+def test_the_caller_gets_a_fixed_401_text(jwks, monkeypatch):
+    _serve_body(monkeypatch, "<html>oops</html>")
+    assert _rejected(_token()) == "Could not fetch signing keys"
+
+
+def test_requests_waiting_on_a_bad_jwks_body_also_get_a_401(jwks, monkeypatch):
+    gate = threading.Event()
+    _serve_body(monkeypatch, '{"keys": [null]}', gate)
+    token = _token()
+
+    def _call():
+        try:
+            _identity(token)
+        except HTTPException as exc:
+            return exc.status_code
+
+    threads_done = []
+    worker = threading.Thread(target=lambda: threads_done.extend(_run_concurrently(5, _call)[0]))
+    worker.start()
+    time.sleep(0.2)  # all five reach the download: one leads, four wait on it
+    gate.set()
+    worker.join(10)
+    assert threads_done == [401] * 5
+
+
+def test_a_failed_refresh_keeps_serving_the_cached_keys(jwks, monkeypatch):
+    """When the TTL runs out during an upstream glitch, valid tokens are still accepted, by the
+    request that tried the refresh and by the ones waiting on it."""
+    import httpx
+
+    assert _identity(_token()).user_id == "caller-oid"  # keys cached
+    jwks.now += auth._JWKS_TTL_SECONDS + 1
+    gate = threading.Event()
+
+    def _failing_fetch():
+        gate.wait(5)
+        raise httpx.ConnectError("jwks down")
+
+    monkeypatch.setattr(auth, "_fetch_jwks", _failing_fetch)
+    token = _token()
+    outcomes = []
+    worker = threading.Thread(target=lambda: outcomes.extend(_run_concurrently(5, lambda: _identity(token).user_id)[0]))
+    worker.start()
+    time.sleep(0.2)
+    gate.set()
+    worker.join(10)
+    assert outcomes == ["caller-oid"] * 5
+
+
+def test_an_outage_logs_one_traceback_not_one_per_request(jwks, monkeypatch, caplog):
+    import httpx
+
+    monkeypatch.setattr(auth, "_fetch_jwks", lambda: (_ for _ in ()).throw(httpx.ConnectError("down")))
+    with caplog.at_level("WARNING", logger=auth.__name__):
+        for _ in range(10):
+            _rejected(_token())
+    records = [r for r in caplog.records if r.name == auth.__name__]
+    assert len(records) == 10
+    assert sum(r.exc_info is not None for r in records) == 1  # the request that downloaded
 
 
 def test_the_keys_are_picked_up_once_the_endpoint_recovers(jwks, monkeypatch):
