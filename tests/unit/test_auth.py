@@ -79,6 +79,9 @@ def jwks(monkeypatch):
     return state
 
 
+_real_fetch_jwks = auth._fetch_jwks
+
+
 def _identity(token: str):
     return auth.get_identity(authorization=f"Bearer {token}", x_user_id=None)
 
@@ -422,6 +425,25 @@ def test_requests_waiting_on_a_failed_download_each_get_their_own_error(jwks, mo
     assert len({id(e) for e in raised}) == 5
     assert sum(isinstance(e, httpx.ConnectTimeout) for e in raised) == 1  # the leader's own
     assert all("ConnectTimeout: jwks down" in str(e) for e in raised if not isinstance(e, httpx.ConnectTimeout))
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["<html>502 Bad Gateway</html>", "[]", '{"not_keys": 1}', '{"keys": "nope"}'],
+)
+def test_a_jwks_response_that_is_not_a_key_set_is_a_401(jwks, monkeypatch, body):
+    """The downloading request gets a 401 like the requests waiting on it, never a 500."""
+    import httpx
+
+    monkeypatch.setattr(auth, "_fetch_jwks", _real_fetch_jwks)
+    monkeypatch.setattr(
+        auth.httpx,
+        "get",
+        lambda url, timeout: httpx.Response(200, text=body, request=httpx.Request("GET", url)),
+    )
+
+    assert "signing keys" in _rejected(_token())  # the download itself
+    assert "signing keys" in _rejected(_token())  # inside the backoff: the remembered failure
 
 
 def test_the_keys_are_picked_up_once_the_endpoint_recovers(jwks, monkeypatch):

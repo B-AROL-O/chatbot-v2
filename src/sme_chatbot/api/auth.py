@@ -63,7 +63,16 @@ def _jwks_url() -> str:
 def _fetch_jwks() -> dict:
     resp = httpx.get(_jwks_url(), timeout=10.0)
     resp.raise_for_status()
-    return resp.json()
+    # A body that is not a JWKS (an HTML error page from a proxy, say) is a failed download
+    # like any other: an httpx.HTTPError, so the request gets the same 401 as the requests
+    # waiting on this download, not a 500.
+    try:
+        jwks = resp.json()
+    except ValueError as exc:
+        raise httpx.DecodingError(f"JWKS response is not JSON: {exc}") from exc
+    if not isinstance(jwks, dict) or not isinstance(jwks.get("keys"), list):
+        raise httpx.DecodingError("JWKS response has no 'keys' list")
+    return jwks
 
 
 def _jwks_unavailable(error: str) -> httpx.TransportError:
