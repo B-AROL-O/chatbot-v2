@@ -30,6 +30,7 @@ config: {}
 #  JWT_AUDIENCE: api://my-app
 #  JWT_TENANT_ID: 00000000-0000-0000-0000-000000000000
 #  RETRIEVAL_WARMUP: "on"
+#  ENABLED_DOMAINS: documents
 #  LOG_LEVEL: INFO
 #  OTEL_METRICS_ENABLED: "true"
 #  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.monitoring:4318
@@ -126,7 +127,9 @@ gradio:
   # Sent as X-User-Id on every chat request (GRADIO_USER_ID).
   userId: ""
   # Other frontend settings, as environment variables. The backend URL, the
-  # server address and CHATBOT_SHARE are set by the chart.
+  # server address and CHATBOT_SHARE are set by the chart, and so are
+  # ENABLED_DOMAINS and DOCUMENTS_DOMAIN_KEY when `config` sets them, so the
+  # frontend's fallback domain list matches the backend.
   config: {}
   service:
     type: ClusterIP
