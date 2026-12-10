@@ -277,15 +277,26 @@ def enabled_keys(registered: list[str], setting: str) -> list[str]:
     if not setting.strip():
         return list(registered)
     wanted = [key.strip() for key in setting.split(",") if key.strip()]
+    if not wanted:
+        raise ValueError(f"ENABLED_DOMAINS={setting!r} lists no domain; registered: {registered}")
     unknown = [key for key in wanted if key not in registered]
-    if not wanted or unknown:
+    if unknown:
         raise ValueError(f"ENABLED_DOMAINS={setting!r}: unknown domain(s) {unknown}; registered: {registered}")
     return [key for key in registered if key in wanted]
 
 
-# Mutated in place: other modules hold a reference to this dict.
-for _key in set(DOMAINS) - set(enabled_keys(list(DOMAINS), config.ENABLED_DOMAINS)):
-    del DOMAINS[_key]
+def apply_enabled_domains(setting: str) -> None:
+    """Drop the domains ``setting`` (``ENABLED_DOMAINS``) leaves out, from ``DOMAINS`` in place.
+
+    Called by the API at startup (``create_app``), never at import: importing this module must
+    not depend on the setting, so a typo in a shared ``.env`` stops only the API, not the eval
+    CLI or the ingestion that import ``sme_chatbot.core``, and the test suites see every domain
+    whatever the developer's ``.env`` says. In place because other modules hold a reference to
+    this dict. Raises before removing anything if the setting names an unknown domain.
+    """
+    keep = set(enabled_keys(list(DOMAINS), setting))
+    for key in set(DOMAINS) - keep:
+        del DOMAINS[key]
 
 # `make_documents_dispatch` (imported above from tools.docsvc_rag) is
 # re-exported from this module for the API layer (WP3): build an

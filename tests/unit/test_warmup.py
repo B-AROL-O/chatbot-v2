@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 
+from sme_chatbot import config
 from sme_chatbot.tools import cdo_rag, docsvc_rag, manuals_rag, warmup
 
 
@@ -69,7 +70,7 @@ def test_a_disabled_documents_domain_is_not_warmed(calls, monkeypatch):
     from sme_chatbot.core import domains
 
     manuals_rag.CHROMA_DIR.mkdir()
-    monkeypatch.delitem(domains.DOMAINS, "documents")
+    monkeypatch.delitem(domains.DOMAINS, config.DOCUMENTS_DOMAIN_KEY)
 
     warmup.warm_up("on")
 
