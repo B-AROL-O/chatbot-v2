@@ -45,8 +45,14 @@ _JWKS_MIN_REFRESH_SECONDS = 60
 _jwks_cache: dict | None = None
 _jwks_cache_time: float = 0.0  # last successful download
 _jwks_attempt_time: float | None = None  # last download attempt, successful or not
-_jwks_error: Exception | None = None  # the last attempt's failure, kept for the backoff
-_jwks_inflight: Future | None = None
+# The last attempt's failure, as text only: each caller gets a fresh exception built from it
+# (``_jwks_unavailable``). Re-raising one stored exception object would append every caller's
+# frames to its traceback, so during an outage each logged traceback would be longer than the
+# last, and the failed requests' frames (tokens included) would stay alive.
+_jwks_error: str | None = None
+# The download in progress. Its result is the keys, or the failure's text: never an exception,
+# which ``Future.result()`` would re-raise as one shared object.
+_jwks_inflight: Future[dict | str] | None = None
 _jwks_lock = threading.Lock()
 
 
@@ -58,6 +64,10 @@ def _fetch_jwks() -> dict:
     resp = httpx.get(_jwks_url(), timeout=10.0)
     resp.raise_for_status()
     return resp.json()
+
+
+def _jwks_unavailable(error: str) -> httpx.TransportError:
+    return httpx.TransportError(f"JWKS unavailable (last attempt failed: {error})")
 
 
 def _get_jwks(force_refresh: bool = False) -> dict:
@@ -79,19 +89,24 @@ def _get_jwks(force_refresh: bool = False) -> dict:
         elif _jwks_attempt_time is not None and (now - _jwks_attempt_time) < _JWKS_MIN_REFRESH_SECONDS:
             if _jwks_cache is not None:
                 return _jwks_cache
-            raise _jwks_error  # type: ignore[misc]  # cache is None only after a failed attempt
+            # The cache is None here only after a failed attempt, so _jwks_error is set.
+            raise _jwks_unavailable(_jwks_error or "unknown error")
         else:
             pending = _jwks_inflight = Future()
             leader = True
     if not leader:
-        return pending.result()
+        outcome = pending.result()
+        if isinstance(outcome, str):
+            raise _jwks_unavailable(outcome)
+        return outcome
     try:
         jwks = _fetch_jwks()
     except BaseException as exc:
+        error = f"{type(exc).__name__}: {exc}"
         with _jwks_lock:
-            _jwks_attempt_time, _jwks_error, _jwks_inflight = time.monotonic(), exc, None
-        pending.set_exception(exc)
-        raise
+            _jwks_attempt_time, _jwks_error, _jwks_inflight = time.monotonic(), error, None
+        pending.set_result(error)
+        raise  # the leader's own exception, raised once
     with _jwks_lock:
         _jwks_cache = jwks
         _jwks_cache_time = _jwks_attempt_time = time.monotonic()

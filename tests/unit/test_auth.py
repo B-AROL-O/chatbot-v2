@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib
 import threading
 import time
+import traceback
 from types import SimpleNamespace
 
 import pytest
@@ -360,6 +361,67 @@ def test_a_failed_download_is_not_retried_before_the_minimum_interval(jwks, monk
     jwks.now += auth._JWKS_MIN_REFRESH_SECONDS
     _rejected(_token())
     assert len(attempts) == 2
+
+
+def test_each_request_in_an_outage_gets_its_own_error(jwks, monkeypatch):
+    """The remembered failure is raised as a new exception each time, so its traceback cannot
+    grow request after request (before: one shared object, 2 frames longer on every raise)."""
+    import httpx
+
+    def _failing_fetch():
+        raise httpx.ConnectError("jwks down")
+
+    monkeypatch.setattr(auth, "_fetch_jwks", _failing_fetch)
+    with pytest.raises(httpx.ConnectError):
+        auth._get_jwks()  # the attempt itself: its own exception
+
+    raised = []
+    for _ in range(5):  # inside the backoff: the remembered failure
+        with pytest.raises(httpx.TransportError) as exc:
+            auth._get_jwks()
+        raised.append(exc.value)
+
+    assert len({id(e) for e in raised}) == 5
+    assert len({len(traceback.extract_tb(e.__traceback__)) for e in raised}) == 1
+    assert all("ConnectError: jwks down" in str(e) for e in raised)
+
+
+def test_requests_waiting_on_a_failed_download_each_get_their_own_error(jwks, monkeypatch):
+    """Threads waiting on another thread's download don't re-raise its exception object."""
+    import httpx
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def _failing_fetch():
+        started.set()
+        release.wait(5)
+        raise httpx.ConnectTimeout("jwks down")
+
+    monkeypatch.setattr(auth, "_fetch_jwks", _failing_fetch)
+    raised = []
+
+    def _call():
+        try:
+            auth._get_jwks()
+        except httpx.HTTPError as exc:
+            raised.append(exc)
+
+    leader = threading.Thread(target=_call)
+    leader.start()
+    assert started.wait(5)
+    followers = [threading.Thread(target=_call) for _ in range(4)]
+    for t in followers:
+        t.start()
+    time.sleep(0.2)  # let the followers reach the leader's pending download
+    release.set()
+    for t in [leader, *followers]:
+        t.join(5)
+
+    assert len(raised) == 5
+    assert len({id(e) for e in raised}) == 5
+    assert sum(isinstance(e, httpx.ConnectTimeout) for e in raised) == 1  # the leader's own
+    assert all("ConnectTimeout: jwks down" in str(e) for e in raised if not isinstance(e, httpx.ConnectTimeout))
 
 
 def test_the_keys_are_picked_up_once_the_endpoint_recovers(jwks, monkeypatch):
