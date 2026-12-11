@@ -15,6 +15,7 @@ so monkeypatching ``os.environ`` in tests before import still works via
 from __future__ import annotations
 
 import os
+import re
 
 from dotenv import load_dotenv
 
@@ -108,13 +109,55 @@ CHAT_TOOL_CONCURRENCY = _get_positive_int("CHAT_TOOL_CONCURRENCY", DEFAULT_TOOL_
 
 # --- Auth ----------------------------------------------------------------
 
-AUTH_MODE = os.environ.get("AUTH_MODE", "dev")
-JWT_TENANT_ID = os.environ.get("JWT_TENANT_ID", "")
-JWT_AUDIENCE = os.environ.get("JWT_AUDIENCE", "")
+# "dev" or "jwt", any case (normalised here, validated by ``check_auth_settings``). The check
+# runs when the API starts, not at import, so the ingestion and eval CLIs sharing a ``.env``
+# are not stopped by a setting only the API uses. Anything but "dev" is treated as jwt by
+# ``get_identity``, so a typo can never fall back to dev mode, which trusts the caller's X-User-Id.
+AUTH_MODE = os.environ.get("AUTH_MODE", "dev").strip().lower() or "dev"
+JWT_TENANT_ID = os.environ.get("JWT_TENANT_ID", "").strip()
+# One or more accepted audiences, comma-separated: a v1.0 token's ``aud`` is the resource the
+# caller asked for, either the API's client-id GUID or its App ID URI.
+JWT_AUDIENCE = os.environ.get("JWT_AUDIENCE", "").strip()
 # A chat request without a `scope` sees no documents (documents domain) when true. Off by
 # default, so clients that send no scope (the Gradio frontend, the eval runner) keep
 # searching the whole library; turn it on where a trusted client always sends one.
 REQUIRE_SCOPE = _get_bool("REQUIRE_SCOPE", "false")
+# An app role the token's ``roles`` claim must contain (jwt mode); empty = no role check. Without
+# it, any app or user of the tenant that obtains a token for the audience is accepted, unless the
+# enterprise app has "Assignment required" in Entra. Set it to the role granted to the one client
+# that may call the API.
+JWT_REQUIRED_ROLE = os.environ.get("JWT_REQUIRED_ROLE", "").strip()
+
+_GUID_RE = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
+_PLACEHOLDERS = {"", "changeme"}
+
+
+def parse_audiences(raw: str) -> tuple[str, ...]:
+    """The audiences in a comma-separated ``JWT_AUDIENCE`` value, blanks dropped."""
+    return tuple(a.strip() for a in raw.split(",") if a.strip())
+
+
+def check_auth_settings(auth_mode: str, tenant_id: str, audience: str, required_role: str = "") -> None:
+    """Refuse to start the API on an unknown ``AUTH_MODE``, or in jwt mode without
+    a real tenant id and audience, or with a placeholder ``JWT_REQUIRED_ROLE``.
+
+    The tenant must be the directory's GUID: tokens name their issuer by it, so a
+    domain name would make every token fail the issuer check.
+    """
+    if auth_mode not in ("dev", "jwt"):
+        raise ValueError(f"AUTH_MODE={auth_mode!r} is not one of 'dev', 'jwt'")
+    if auth_mode != "jwt":
+        return
+    audiences = parse_audiences(audience)
+    if not audiences or any(a.lower() in _PLACEHOLDERS for a in audiences):
+        raise ValueError(
+            "AUTH_MODE=jwt needs JWT_AUDIENCE (the API's application id and/or id URI, comma-separated)"
+        )
+    if tenant_id.lower() in _PLACEHOLDERS or not _GUID_RE.match(tenant_id):
+        raise ValueError(f"AUTH_MODE=jwt needs JWT_TENANT_ID as the Entra tenant's GUID, got {tenant_id!r}")
+    if required_role and required_role.lower() in _PLACEHOLDERS:
+        raise ValueError(f"JWT_REQUIRED_ROLE={required_role!r} is a placeholder: set the app role's value, or leave it empty")
+
 
 # --- ChromaDB collections --------------------------------------------------
 
@@ -140,6 +183,11 @@ DOCUMENTS_DOMAIN_TITLE = os.environ.get("DOCUMENTS_DOMAIN_TITLE", "").strip()
 # domain. The backend still appends the machine-in-scope paragraph to it on every
 # request. Empty = the built-in prompt. A missing file stops the backend at startup.
 DOCUMENTS_SYSTEM_PROMPT_FILE = os.environ.get("DOCUMENTS_SYSTEM_PROMPT_FILE", "").strip()
+
+# Comma-separated domain keys the backend serves, e.g. "documents". Empty = every registered
+# domain (the sample ones included), as before. Any other domain is absent: /health does not
+# list it and POST /chat/message answers 422. A key that names no domain stops startup.
+ENABLED_DOMAINS = os.environ.get("ENABLED_DOMAINS", "").strip()
 
 # --- Retrieval (documents domain) -------------------------------------------
 

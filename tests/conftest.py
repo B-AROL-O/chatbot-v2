@@ -1,10 +1,28 @@
-"""Fixtures shared by ``tests/unit`` and ``tests/backend_api``: telemetry plumbing."""
+"""Fixtures shared by ``tests/unit`` and ``tests/backend_api``: the domain registry, telemetry plumbing."""
 
 from __future__ import annotations
 
 import socket
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _every_domain(monkeypatch):
+    """Every test sees every domain, whatever the developer's ``.env`` says.
+
+    ``create_app()`` applies ``ENABLED_DOMAINS`` to the shared registry, and unit tests call it
+    too (auth, telemetry): pin the setting empty, and put back any domain a test removed.
+    """
+    from sme_chatbot import config
+    from sme_chatbot.core.domains import DOMAINS
+
+    monkeypatch.setattr(config, "ENABLED_DOMAINS", "")
+    monkeypatch.delenv("ENABLED_DOMAINS", raising=False)  # for tests that start a fresh process
+    registered = dict(DOMAINS)
+    yield
+    DOMAINS.clear()
+    DOMAINS.update(registered)
 
 
 @pytest.fixture()

@@ -52,6 +52,8 @@ print(json.dumps({"median_ms": statistics.median(times), "max_ms": max(times), "
 _ENV = {
     "LANGFUSE_ENABLED": "false",
     "RETRIEVAL_WARMUP": "off",
+    # Every domain, whatever the developer's .env says (the chats ask sample_manuals).
+    "ENABLED_DOMAINS": "",
     "LLM_BASE_URL": "http://fake-llm.invalid/v1",
     # INFO: every chat logs a few records, so log export runs against the dead collector too.
     "LOG_LEVEL": "INFO",

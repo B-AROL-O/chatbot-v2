@@ -68,7 +68,12 @@ values. [`values.yaml`](../../charts/chatbotv2/values.yaml) documents each key.
 
 The chart keeps secrets in their place. It refuses a secret setting under
 `config`. The Gradio frontend gets only the backend URL and its own settings,
-never the backend's settings or secrets, and never `CHATBOT_SHARE=true`. Pods
+never the backend's settings or secrets, and never `CHATBOT_SHARE=true`. The
+exceptions are `ENABLED_DOMAINS` and `DOCUMENTS_DOMAIN_KEY`: when `config`
+sets them, the frontend gets them too, so the domain list it falls back to
+while `/health` can't be reached matches what the backend serves. Set
+`config.ENABLED_DOMAINS` wherever real users are; `gradio.config` overrides
+it for the frontend only. Pods
 restart when the chart's ConfigMap or Secret changes.
 
 With `existingSecret`, create the Secret first, holding the keys above that
