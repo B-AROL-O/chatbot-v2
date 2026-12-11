@@ -52,6 +52,9 @@ path.
   deploy to Kubernetes with the Helm chart in `charts/chatbotv2/`
 - [`procedures/docsvc-ingestion.md`](procedures/docsvc-ingestion.md) — run the
   DocumentService ingestion pipeline, incl. `--backfill-tags`
+- [`procedures/s3-ingestion.md`](procedures/s3-ingestion.md) — index the
+  documents of an S3-compatible bucket (Cubbit DS3, MinIO, AWS S3) with
+  `sme-ingest-s3`, incl. the metadata conventions and `--prune`
 - [`procedures/release-chatbot.md`](procedures/release-chatbot.md) — cut a chatbot
   release (tag → image + GitHub Release) and pull the published image
 - [`procedures/viewing-sqlite-files.md`](procedures/viewing-sqlite-files.md)
