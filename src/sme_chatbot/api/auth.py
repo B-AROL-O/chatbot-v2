@@ -7,7 +7,10 @@
   than at import time, so importing this module never makes a network call
   and dev-mode usage is never affected. A token must be signed by a key of
   the configured tenant, name that tenant as its issuer (v1 or v2 format) and
-  in ``tid``, and carry one of the ``JWT_AUDIENCE`` values. An unknown ``kid``
+  in ``tid``, and carry one of the ``JWT_AUDIENCE`` values. With
+  ``JWT_REQUIRED_ROLE`` set, its ``roles`` claim must also contain that app
+  role, or the request gets 403: the token is valid, but its holder is not the
+  client the API serves. An unknown ``kid``
   refreshes the keys at most once per ``_JWKS_MIN_REFRESH_SECONDS`` (a failed
   download counts too), so junk tokens cannot turn every request into a key
   download, and concurrent requests share one download. Claim→scope mapping is a stub:
@@ -216,6 +219,14 @@ def _validate_jwt(token: str) -> dict:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token: wrong tenant",
         )
+    if config.JWT_REQUIRED_ROLE:
+        # Entra puts app roles in ``roles`` as a list; compare exactly, as Entra does.
+        roles = claims.get("roles")
+        if not isinstance(roles, list) or config.JWT_REQUIRED_ROLE not in roles:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Token lacks the required app role",
+            )
     return claims
 
 

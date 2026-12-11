@@ -13,6 +13,10 @@ Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 
 All new settings are off by default.
 
+- `JWT_REQUIRED_ROLE`: in `jwt` mode, only a token whose `roles` claim
+  contains this app role is served; a valid token without it gets `403`.
+  Without it, any app or user of the tenant holding a token for the audience
+  is accepted, and the API now warns about that at startup
 - Helm chart for Kubernetes in `charts/chatbotv2/`: the backend, the optional
   Gradio frontend, settings and secrets, the data volume, on-demand ingestion
   and an optional Ingress. See `docs/procedures/kubernetes-deployment.md`

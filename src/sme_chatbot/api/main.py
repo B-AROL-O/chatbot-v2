@@ -102,6 +102,11 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
             "AUTH_MODE=dev: requests are not authenticated and X-User-Id is trusted as sent. "
             "Set AUTH_MODE=jwt wherever the backend is reachable by anyone but its own client."
         )
+    elif not config.JWT_REQUIRED_ROLE:
+        logger.warning(
+            "AUTH_MODE=jwt without JWT_REQUIRED_ROLE: any app or user of the tenant holding a token "
+            "for JWT_AUDIENCE is accepted. Set JWT_REQUIRED_ROLE to the app role of the API's client."
+        )
     if config.RETRIEVAL_WARMUP != "off":
         threading.Thread(
             target=warm_up, args=(config.RETRIEVAL_WARMUP,), name="retrieval-warmup", daemon=True
@@ -120,7 +125,9 @@ def _telemetry_enabled() -> bool:
 def create_app() -> FastAPI:
     logging.basicConfig(level=getattr(logging, config.LOG_LEVEL.upper(), logging.INFO))
     # Fail closed: a mistyped AUTH_MODE or missing jwt settings stop the API, not the other CLIs.
-    config.check_auth_settings(config.AUTH_MODE, config.JWT_TENANT_ID, config.JWT_AUDIENCE)
+    config.check_auth_settings(
+        config.AUTH_MODE, config.JWT_TENANT_ID, config.JWT_AUDIENCE, config.JWT_REQUIRED_ROLE
+    )
     # Same for ENABLED_DOMAINS: checked and applied here, not when core.domains is imported.
     apply_enabled_domains(config.ENABLED_DOMAINS)
     if _telemetry_enabled():

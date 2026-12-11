@@ -40,6 +40,16 @@ In `jwt` mode, the API does not start unless `JWT_AUDIENCE` is set and
   client-id GUID or its App ID URI (for example `api://chatbot`); list both
   when callers differ.
 - **Expiry:** not expired.
+- **`roles` claim**, only when `JWT_REQUIRED_ROLE` is set: contains that app
+  role, compared exactly. A token that passes every check above but lacks the
+  role gets `403`, not `401`: it is valid, but its holder is not the client the
+  API serves.
+
+Without `JWT_REQUIRED_ROLE`, any app or user of the tenant that can obtain a
+token for the audience is accepted, which Entra allows unless the API's
+enterprise app has "Assignment required" on. Where one client should be the
+only caller, give it an app role and set `JWT_REQUIRED_ROLE` to the role's
+value. The API logs a warning at startup in `jwt` mode without it.
 
 The signing keys are fetched on first use and cached for an hour. A token
 naming an unknown key (`kid`) triggers a fresh download at most once a

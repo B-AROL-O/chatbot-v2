@@ -122,6 +122,11 @@ JWT_AUDIENCE = os.environ.get("JWT_AUDIENCE", "").strip()
 # default, so clients that send no scope (the Gradio frontend, the eval runner) keep
 # searching the whole library; turn it on where a trusted client always sends one.
 REQUIRE_SCOPE = _get_bool("REQUIRE_SCOPE", "false")
+# An app role the token's ``roles`` claim must contain (jwt mode); empty = no role check. Without
+# it, any app or user of the tenant that obtains a token for the audience is accepted, unless the
+# enterprise app has "Assignment required" in Entra. Set it to the role granted to the one client
+# that may call the API.
+JWT_REQUIRED_ROLE = os.environ.get("JWT_REQUIRED_ROLE", "").strip()
 
 _GUID_RE = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
 _PLACEHOLDERS = {"", "changeme"}
@@ -132,9 +137,9 @@ def parse_audiences(raw: str) -> tuple[str, ...]:
     return tuple(a.strip() for a in raw.split(",") if a.strip())
 
 
-def check_auth_settings(auth_mode: str, tenant_id: str, audience: str) -> None:
+def check_auth_settings(auth_mode: str, tenant_id: str, audience: str, required_role: str = "") -> None:
     """Refuse to start the API on an unknown ``AUTH_MODE``, or in jwt mode without
-    a real tenant id and audience.
+    a real tenant id and audience, or with a placeholder ``JWT_REQUIRED_ROLE``.
 
     The tenant must be the directory's GUID: tokens name their issuer by it, so a
     domain name would make every token fail the issuer check.
@@ -150,6 +155,8 @@ def check_auth_settings(auth_mode: str, tenant_id: str, audience: str) -> None:
         )
     if tenant_id.lower() in _PLACEHOLDERS or not _GUID_RE.match(tenant_id):
         raise ValueError(f"AUTH_MODE=jwt needs JWT_TENANT_ID as the Entra tenant's GUID, got {tenant_id!r}")
+    if required_role and required_role.lower() in _PLACEHOLDERS:
+        raise ValueError(f"JWT_REQUIRED_ROLE={required_role!r} is a placeholder: set the app role's value, or leave it empty")
 
 
 # --- ChromaDB collections --------------------------------------------------

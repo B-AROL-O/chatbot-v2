@@ -69,6 +69,7 @@ def jwks(monkeypatch):
     monkeypatch.setattr(config, "AUTH_MODE", "jwt")
     monkeypatch.setattr(config, "JWT_TENANT_ID", TENANT)
     monkeypatch.setattr(config, "JWT_AUDIENCE", AUDIENCE)
+    monkeypatch.setattr(config, "JWT_REQUIRED_ROLE", "")
     monkeypatch.setattr(auth, "_fetch_jwks", _fetch)
     monkeypatch.setattr(auth, "time", SimpleNamespace(monotonic=lambda: state.now))
     monkeypatch.setattr(auth, "_jwks_cache", None)
@@ -221,6 +222,82 @@ def test_a_token_for_any_configured_audience_is_accepted(jwks, monkeypatch):
 
 def test_a_token_without_an_audience_is_rejected(jwks):
     _rejected(_token(aud=None))
+
+
+# ---------------------------------------------------------------------------
+# JWT_REQUIRED_ROLE: only the client holding the app role gets in
+# ---------------------------------------------------------------------------
+
+ROLE = "Chatbot.Query"
+
+
+def _forbidden(token: str) -> str:
+    with pytest.raises(HTTPException) as exc:
+        _identity(token)
+    assert exc.value.status_code == 403
+    return exc.value.detail
+
+
+def test_without_a_required_role_a_token_without_roles_is_accepted(jwks):
+    assert _identity(_token()).user_id == "caller-oid"
+
+
+def test_a_token_with_the_required_role_is_accepted(jwks, monkeypatch):
+    monkeypatch.setattr(config, "JWT_REQUIRED_ROLE", ROLE)
+    assert _identity(_token(roles=[ROLE])).user_id == "caller-oid"
+    assert _identity(_token(roles=["Other.Role", ROLE])).user_id == "caller-oid"
+
+
+@pytest.mark.parametrize(
+    "roles",
+    [None, [], ["Other.Role"], [ROLE.lower()], ROLE, f"{ROLE} Other.Role"],
+    ids=["no-claim", "empty", "other-role", "different-case", "string-not-list", "space-separated-string"],
+)
+def test_a_token_of_the_tenant_without_the_required_role_is_forbidden(jwks, monkeypatch, roles):
+    """Any app of the tenant can get a token for the audience: without the role it is not the client."""
+    monkeypatch.setattr(config, "JWT_REQUIRED_ROLE", ROLE)
+    assert "role" in _forbidden(_token(roles=roles))
+
+
+def test_the_role_is_checked_after_the_token_itself(jwks, monkeypatch):
+    """A token from another tenant carrying the role name is still a 401, not let through by the role."""
+    monkeypatch.setattr(config, "JWT_REQUIRED_ROLE", ROLE)
+    _rejected(_token(roles=[ROLE], tid=OTHER_TENANT))
+    _rejected(_token(roles=[ROLE], aud="api://someone-else"))
+
+
+@pytest.mark.parametrize("role", ["changeme", "CHANGEME"])
+def test_a_placeholder_required_role_stops_startup(role):
+    with pytest.raises(ValueError, match="JWT_REQUIRED_ROLE"):
+        config.check_auth_settings("jwt", TENANT, AUDIENCE, role)
+
+
+def test_a_real_required_role_is_accepted_at_startup():
+    config.check_auth_settings("jwt", TENANT, AUDIENCE, ROLE)
+    config.check_auth_settings("jwt", TENANT, AUDIENCE, "")
+
+
+def _startup_warnings(monkeypatch, caplog, role: str) -> list[str]:
+    from fastapi.testclient import TestClient
+
+    from sme_chatbot.api import main
+
+    monkeypatch.setattr(config, "AUTH_MODE", "jwt")
+    monkeypatch.setattr(config, "JWT_TENANT_ID", TENANT)
+    monkeypatch.setattr(config, "JWT_AUDIENCE", AUDIENCE)
+    monkeypatch.setattr(config, "JWT_REQUIRED_ROLE", role)
+    monkeypatch.setattr(config, "RETRIEVAL_WARMUP", "off")
+    with caplog.at_level("WARNING", logger="sme_chatbot.api.main"), TestClient(main.create_app()):
+        pass
+    return [r.getMessage() for r in caplog.records if "JWT_REQUIRED_ROLE" in r.getMessage()]
+
+
+def test_jwt_mode_without_a_required_role_warns_at_startup(monkeypatch, caplog):
+    assert _startup_warnings(monkeypatch, caplog, "")
+
+
+def test_jwt_mode_with_a_required_role_does_not_warn(monkeypatch, caplog):
+    assert not _startup_warnings(monkeypatch, caplog, ROLE)
 
 
 def test_a_token_signed_by_a_key_not_in_the_jwks_is_rejected(jwks):
