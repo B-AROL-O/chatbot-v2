@@ -178,6 +178,33 @@ DOCSVC_READ_CLIENT_SECRET = os.environ.get("DOCSVC_READ_CLIENT_SECRET", "")
 DOCSVC_VERIFY_SSL = _get_bool("DOCSVC_VERIFY_SSL", "true")
 DOCSVC_USER_ID = os.environ.get("DOCSVC_USER_ID", "")
 
+# --- S3-compatible object store (ingestion, issue #49) ----------------------
+
+# Second source of the documents domain: `sme-ingest-s3` indexes the PDF/DOCX/DOC
+# objects of one bucket (Cubbit DS3, MinIO, AWS S3, ...) into the same collection
+# as DocumentService. See docs/procedures/s3-ingestion.md.
+S3_ENDPOINT_URL = os.environ.get("S3_ENDPOINT_URL", "").strip()
+S3_REGION = os.environ.get("S3_REGION", "").strip() or "us-east-1"
+S3_BUCKET = os.environ.get("S3_BUCKET", "").strip()
+# Only keys starting with this are listed; filenames are stored relative to it.
+S3_PREFIX = os.environ.get("S3_PREFIX", "").strip()
+S3_ACCESS_KEY_ID = os.environ.get("S3_ACCESS_KEY_ID", "").strip()
+S3_SECRET_ACCESS_KEY = os.environ.get("S3_SECRET_ACCESS_KEY", "").strip()
+# "auto" (the default), "path" (most self-hosted stores, e.g. MinIO) or "virtual".
+S3_ADDRESSING_STYLE = _get_choice("S3_ADDRESSING_STYLE", ("auto", "path", "virtual"))
+S3_VERIFY_SSL = _get_bool("S3_VERIFY_SSL", "true")
+# CA bundle file for a private endpoint; takes precedence over S3_VERIFY_SSL.
+S3_CA_BUNDLE = os.environ.get("S3_CA_BUNDLE", "").strip()
+# Where an object's business keys come from when its user metadata
+# (x-amz-meta-serial, ...) lacks them: placeholders matched against the key
+# relative to S3_PREFIX. Empty = user metadata only.
+S3_KEY_PATTERN = os.environ.get("S3_KEY_PATTERN", "{category}/{serial}/{filename}").strip()
+# Stored as the chunks' `source` (shown as the citation's repository); --prune
+# only ever deletes chunks carrying it.
+S3_SOURCE_LABEL = os.environ.get("S3_SOURCE_LABEL", "").strip() or "S3"
+# Larger objects are skipped.
+S3_MAX_OBJECT_MB = _get_positive_int("S3_MAX_OBJECT_MB", 200)
+
 # --- Langfuse (LLM observability) ------------------------------------------
 
 LANGFUSE_ENABLED = _get_bool("LANGFUSE_ENABLED", "false")

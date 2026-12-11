@@ -47,6 +47,7 @@ import pymupdf4llm
 
 from sme_chatbot import config
 from sme_chatbot.clients.docsvc import DocSvcAuthError, DocSvcClient, DocSvcNotReady
+from sme_chatbot.ingestion import pipeline
 
 logger = logging.getLogger(__name__)
 
@@ -231,6 +232,10 @@ _RESERVED_METADATA_KEYS = {
     "filename",
     "page",
     "chunk",
+    # Written by sme-ingest-s3, whose --prune selects chunks by them: no
+    # DocumentService tag may claim them.
+    "s3_bucket",
+    "s3_key",
 }
 
 
@@ -436,40 +441,30 @@ def _process_document(
         return "skipped"
 
     try:
-        model = _get_embedding_model()
-        vecs = model.encode(documents, batch_size=EMBED_BATCH_SIZE)
-        embeddings = [v.tolist() for v in vecs]
-
-        for i in range(0, len(ids), ADD_BATCH_SIZE):
-            collection.add(
-                ids=ids[i : i + ADD_BATCH_SIZE],
-                embeddings=embeddings[i : i + ADD_BATCH_SIZE],
-                documents=documents[i : i + ADD_BATCH_SIZE],
-                metadatas=metadatas[i : i + ADD_BATCH_SIZE],
-            )
-
-        # Stale-version delete (§4.3): remove chunks from any version of this
-        # document other than the one we just ingested.
-        collection.delete(
-            where={
-                "$and": [
-                    {"document_id": document_id},
-                    {"version_id": {"$ne": version_id}},
-                ]
-            }
+        # Embed, add, then delete the chunks of any other version (§4.3).
+        pipeline.index_document(
+            collection,
+            document_id=document_id,
+            version_id=version_id,
+            ids=ids,
+            documents=documents,
+            metadatas=metadatas,
+            embedding_model=_get_embedding_model(),
+            embed_batch_size=EMBED_BATCH_SIZE,
+            add_batch_size=ADD_BATCH_SIZE,
         )
     except Exception as exc:
         logger.warning("Failed to embed/write chunks for %s: %s", display_name, exc)
         return "failed"
 
-    if lexical is not None:
-        # Not fatal: Chroma is the source of truth, and a missed document only
-        # costs lexical recall until the next `--build-lexical-index`.
-        try:
-            lexical.add(ids, documents, metadatas)
-            lexical.delete_document(document_id, keep_ids=ids)
-        except Exception as exc:
-            logger.warning("Failed to update lexical index for %s: %s", display_name, exc)
+    pipeline.sync_lexical(
+        lexical,
+        document_id=document_id,
+        ids=ids,
+        documents=documents,
+        metadatas=metadatas,
+        display_name=display_name,
+    )
 
     logger.info("%s: added %d chunks (v%d)", display_name, len(ids), version_number)
     return "added"

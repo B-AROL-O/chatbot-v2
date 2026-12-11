@@ -164,6 +164,12 @@ volume. Set the `DOCSVC_*` settings in `config` and
 [`docsvc-ingestion.md`](docsvc-ingestion.md) for how to get them), and the
 command's arguments in `ingestion.args`.
 
+To index an S3-compatible bucket instead, set
+`ingestion.command: ["sme-ingest-s3"]`, the `S3_*` settings in `config`, and
+`S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` in `secrets` (see
+[`s3-ingestion.md`](s3-ingestion.md)). One Job runs one ingestor; with both
+sources, create one Job per source, one after the other.
+
 **Stop the backend first.** Chroma's on-disk store must not be written by one
 process while another has it open. Scaling the backend back up afterwards
 makes it open the updated store fresh.

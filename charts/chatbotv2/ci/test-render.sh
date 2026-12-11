@@ -50,6 +50,8 @@ expect_error "secret in config" "config.LLM_API_TOKEN is a secret" \
   -f "$MIN" --set config.LLM_API_TOKEN=t
 expect_error "LLM_MODEL in config" "set it with llm.baseUrl / llm.model" \
   -f "$MIN" --set config.LLM_MODEL=m
+expect_error "S3 secret in config" "config.S3_SECRET_ACCESS_KEY is a secret" \
+  -f "$MIN" --set config.S3_SECRET_ACCESS_KEY=s
 expect_error "OTLP credentials in config" "config.OTEL_EXPORTER_OTLP_HEADERS is a secret" \
   -f "$MIN" --set config.OTEL_EXPORTER_OTLP_HEADERS=Authorization=x
 expect_error "secret in gradio.config" "gradio.config.HF_TOKEN is a secret" \
@@ -104,6 +106,10 @@ expect_match "extra volume mounted in the backend" "mountPath: /etc/otlp-tls" "$
 expect_match "prompt file points at the mounted prompt" \
   'DOCUMENTS_SYSTEM_PROMPT_FILE: "/etc/chatbotv2/prompt/documents.txt"' "$configmaps"
 expect_match "ingestion is a suspended CronJob" "suspend: true" "$out"
+expect_match "ingestion runs sme-ingest-docsvc by default" 'sme-ingest-docsvc' "$out"
+s3="$(render -f "$FULL" --set 'ingestion.command[0]=sme-ingest-s3' --show-only templates/ingestion-cronjob.yaml)"
+expect_match "ingestion command is configurable" '^ +- sme-ingest-s3$' "$s3"
+expect_no_match "only the chosen ingestor runs" 'sme-ingest-docsvc' "$s3"
 
 echo "== api only, AUTH_MODE=jwt"
 out="$(render -f "$CHART/ci/api-only-values.yaml")"

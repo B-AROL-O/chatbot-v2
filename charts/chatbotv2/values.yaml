@@ -34,12 +34,12 @@ config: {}
 #  OTEL_METRICS_ENABLED: "true"
 #  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.monitoring:4318
 
-# Secret settings (LLM_API_TOKEN, DOCSVC_READ_CLIENT_SECRET,
-# LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, HF_TOKEN, and the OTLP exporter's
-# OTEL_EXPORTER_OTLP_HEADERS / _METRICS_HEADERS / _LOGS_HEADERS, which carry
-# the collector's credentials). Either the chart creates
-# a Secret from `secrets`, or `existingSecret` names one you manage, holding
-# the same keys. Not both.
+# Secret settings (LLM_API_TOKEN, DOCSVC_READ_CLIENT_SECRET, S3_ACCESS_KEY_ID,
+# S3_SECRET_ACCESS_KEY, LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, HF_TOKEN, and
+# the OTLP exporter's OTEL_EXPORTER_OTLP_HEADERS / _METRICS_HEADERS /
+# _LOGS_HEADERS, which carry the collector's credentials). Either the chart
+# creates a Secret from `secrets`, or `existingSecret` names one you manage,
+# holding the same keys. Not both.
 secrets: {}
 #  LLM_API_TOKEN: changeme
 existingSecret: ""
@@ -146,7 +146,11 @@ gradio:
 # docs/procedures/kubernetes-deployment.md "Ingesting documents".
 ingestion:
   enabled: false
-  # Arguments of sme-ingest-docsvc, e.g. ["--limit", "5"].
+  # The ingestor to run: ["sme-ingest-docsvc"] (DocumentService) or
+  # ["sme-ingest-s3"] (an S3-compatible bucket: set the S3_* settings in
+  # `config` and S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY in `secrets`).
+  command: ["sme-ingest-docsvc"]
+  # Its arguments, e.g. ["--limit", "5"], or ["--prune"] for sme-ingest-s3.
   args: []
   resources: {}
   nodeSelector: {}
