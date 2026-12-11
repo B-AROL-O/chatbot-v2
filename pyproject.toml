@@ -11,6 +11,9 @@ version = "0.0.0"
 description = "SME Chatbot: FastAPI backend and Gradio frontend for chatting over a company's own data (RAG + SQL tool calling)"
 requires-python = ">=3.13"
 dependencies = [
+    # S3-compatible object store client for sme-ingest-s3 (issue #49); imported
+    # lazily inside clients/s3.py, so the backend never loads it.
+    "boto3>=1.35",
     "chromadb>=1.0.0",
     "fastapi>=0.115",
     "gradio>=6.18.0",
@@ -52,6 +55,7 @@ sme-chatbot-eval = "sme_chatbot.eval.cli:main"
 sme-chatbot-eval-retrieval = "sme_chatbot.eval.retrieval:main"
 sme-chatbot-eval-trend = "sme_chatbot.eval.trend:main"
 sme-ingest-docsvc = "sme_chatbot.ingestion.ingest_docsvc:main"
+sme-ingest-s3 = "sme_chatbot.ingestion.ingest_s3:main"
 
 [dependency-groups]
 dev = [
