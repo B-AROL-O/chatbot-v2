@@ -36,7 +36,8 @@ spec:
             - name: ingest
               image: {{ include "chatbotv2.image" . | quote }}
               imagePullPolicy: {{ .Values.image.pullPolicy }}
-              command: ["sme-ingest-docsvc"]
+              command:
+                {{- toYaml .Values.ingestion.command | nindent 16 }}
               {{- with .Values.ingestion.args }}
               args:
                 {{- toYaml . | nindent 16 }}
