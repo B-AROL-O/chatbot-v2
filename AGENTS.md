@@ -6,7 +6,7 @@ SME Chatbot is a Python-based chatbot that answers questions over a company's ow
 
 1. **CDO records** — structured orders, machines, customers, and container/cap samples
 2. **Machine Manuals** — PDF documentation for the manufacturer's machines
-3. **Documents** — the manufacturer's DocumentService library (manuals, CDO reports, certifications), synced via a separate ingestion pipeline
+3. **Documents** — the manufacturer's DocumentService library (manuals, CDO reports, certifications), synced via a separate ingestion pipeline; optionally also the documents of an S3-compatible bucket (`sme-ingest-s3`)
 
 A FastAPI backend (`src/sme_chatbot/`) owns all RAG/chat logic behind one streaming chat endpoint; a Gradio app (`frontends/gradio_app.py`) is a thin HTTP/SSE client of that backend — the same contract a future .NET portal proxy will consume. LLM-driven tool calling (SQL + semantic search) picks the domain's toolset server-side.
 
@@ -37,7 +37,10 @@ src/sme_chatbot/
 ├── tools/                  ← query_cdo_db, search_docs, search_manuals, search_documents, read_pages
 │                              (+ access_filter.py, lexical_index.py)
 ├── clients/docsvc.py       ← DocumentService REST client (MSAL, paging, download)
+├── clients/s3.py           ← read-only S3-compatible object store client (boto3, lazy)
 ├── ingestion/ingest_docsvc.py  ← DocumentService → ChromaDB ingestion pipeline (CLI)
+├── ingestion/ingest_s3.py  ← S3 bucket → the same collection (CLI sme-ingest-s3)
+├── ingestion/pipeline.py   ← shared write step: embed, add, stale-version delete, lexical sync
 └── eval/                   ← eval runner CLIs (sme-chatbot-eval, sme-chatbot-eval-retrieval)
 
 frontends/gradio_app.py     ← thin HTTP/SSE client of the FastAPI backend (no RAG logic)
@@ -60,6 +63,9 @@ Offline — building the data stores
       → sme-ingest-docsvc (ingestion/ + clients/docsvc.py)
                                                 → data/chroma_docsvc_db   (collection docsvc)
       → sme-ingest-docsvc --build-lexical-index → data/chroma_docsvc_db/lexical_fts.sqlite3 (FTS5)
+  S3-compatible bucket (Cubbit DS3, MinIO, AWS S3; read-only key)
+      → sme-ingest-s3 (ingestion/ingest_s3.py + clients/s3.py)
+                                                → data/chroma_docsvc_db   (same collection, source=S3)
 
 Runtime — answering a chat message
   frontends/gradio_app.py / sme-chatbot-eval   (HTTP/SSE clients only; same contract
@@ -100,6 +106,9 @@ Runtime — answering a chat message
 | `src/sme_chatbot/tools/lexical_index.py` | SQLite FTS5 keyword index over the same chunk ids (`sme-ingest-docsvc --build-lexical-index`). A recall aid only: hits are re-fetched from Chroma under the caller's `where`, which stays the access gate |
 | `src/sme_chatbot/clients/docsvc.py` | DocumentService REST client (MSAL client-credentials, paging, presigned download) |
 | `src/sme_chatbot/ingestion/ingest_docsvc.py` | DocumentService → ChromaDB ingestion pipeline; CLI entry point `sme-ingest-docsvc` |
+| `src/sme_chatbot/ingestion/ingest_s3.py` | S3-compatible bucket → the same collection (`source = S3_SOURCE_LABEL`); CLI `sme-ingest-s3`. Business keys from `x-amz-meta-*`, else `S3_KEY_PATTERN`; `--prune` removes vanished objects only after a complete listing. See `docs/procedures/s3-ingestion.md` and ADR-0006 |
+| `src/sme_chatbot/clients/s3.py` | Read-only S3 client (`ListObjectsV2`/`HeadObject`/`GetObject`); downloads pinned to the listed version with `IfMatch`/`VersionId`; boto3 imported on first use |
+| `src/sme_chatbot/ingestion/pipeline.py` | Write step shared by both ingestors: embed, add, stale-version delete, lexical-index sync |
 | `src/sme_chatbot/eval/` | Automated eval runner over `$EVAL_DATASETS_DIR/*-domande.csv`; CLI entry point `sme-chatbot-eval`. Pure scorers in `scoring.py` (no HTTP/Langfuse coupling, so a Langfuse harness can import them); run records land in `$EVAL_RESULTS_DIR`. Both default to a checkout of the private eval-data repo at `data/eval/` — the golden sets and run records are deployment data and are not in this repo. See `docs/procedures/running-evals.md`. `sme-chatbot-eval-retrieval` (`eval/retrieval.py`) ranks the gold page per question with no LLM, for retrieval changes. `sme-chatbot-eval-trend` (`eval/trend.py`) charts verdict shares and latency across all committed runs as one HTML page |
 | `src/sme_chatbot/telemetry/setup.py` | Installs the global OTel meter/logger providers when `OTEL_METRICS_ENABLED` / `OTEL_LOGS_ENABLED` is on (never the tracer provider: that is Langfuse's). Imported only inside that branch of `create_app`, so with both off no SDK module loads. Exporter class by `OTEL_EXPORTER_OTLP_*PROTOCOL`; everything else from the standard `OTEL_*` env. Shutdown is bounded (`SHUTDOWN_TIMEOUT_S`) so a dead collector can't hold up a restart. Logs: the OTLP handler (from `opentelemetry-instrumentation-logging`) goes on root and, while they don't propagate, on `uvicorn` / `uvicorn.access` (re-attached at lifespan startup, after uvicorn's logging config); OpenTelemetry's own records never go to OTLP, and on stdout each exporter's warnings are rate-limited to one per 10 min |
 | `src/sme_chatbot/telemetry/recorder.py` | What `stream_chat` (per LLM call and tool call, through `_TurnTimer`) and `api/main.py` (per request, with its outcome) report for metrics. `NullRecorder` (default, imports nothing) or `OtelRecorder` (only with `OTEL_METRICS_ENABLED`). Builds every label, checked against `names.py`'s allowlist; a model-invented tool name becomes `unknown`; a recording failure is logged once and never fails a chat |
@@ -167,6 +176,7 @@ uv run python ingest_sample_manuals.py   # populate the manuals vector store
 uv run sme-chatbot-api              # FastAPI backend on :8000
 uv run python frontends/gradio_app.py    # Gradio UI on :7860 (separate terminal)
 uv run sme-ingest-docsvc --limit 5  # optional: populate the "documents" domain from DocumentService
+uv run sme-ingest-s3 --dry-run      # optional: preview indexing an S3-compatible bucket (S3_* in .env)
 ```
 
 ### Pre-seed DB with sample data
@@ -276,5 +286,6 @@ GitHub issues.
 
 - `docs/specs/2026-07-02-backend-split-and-docsvc-ingestion-plan.md` — Backend/frontend split + DocSvc ingestion implementation plan (implemented; see WP1–WP9)
 - `docs/procedures/docker-deployment.md` — Deployment details
+- `docs/procedures/s3-ingestion.md` — index an S3-compatible bucket with `sme-ingest-s3`
 - `docs/procedures/release-chatbot.md` — Release runbook: cutting a release, pulling the published image, GHCR auth. A release is triggered by *pushing* the `chatbotv2/v*` tag — a tag left local produces no Release and no image; verify with `git ls-remote --tags origin`
 - `docs/procedures/running-evals.md` — run the golden eval question sets with `sme-chatbot-eval` and read the report

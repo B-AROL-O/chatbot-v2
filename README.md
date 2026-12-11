@@ -112,6 +112,7 @@ flowchart LR
         CdoDocs["data/input/CDO/<br/>CDO documents"]
         Manuals["data/input/manuals/<br/>machine manuals"]
         DocSvc["DocumentService<br/>REST API"]
+        Bucket["S3-compatible bucket<br/>(Cubbit DS3, MinIO, AWS S3)"]
     end
 
     Entra["Entra ID<br/>(MSAL client credentials)"]
@@ -120,6 +121,7 @@ flowchart LR
     IngCdo["ingest_sample_cdo.py<br/>(legacy, local dir)"]
     IngManuals["ingest_sample_manuals.py<br/>(legacy, local dir)"]
     IngDocsvc["sme-ingest-docsvc<br/>ingestion/ingest_docsvc.py<br/>+ clients/docsvc.py"]
+    IngS3["sme-ingest-s3<br/>ingestion/ingest_s3.py<br/>+ clients/s3.py"]
 
     CdoDb[("data/cdo.db")]
     CdoChroma[("data/chroma_cdo_db/")]
@@ -133,11 +135,16 @@ flowchart LR
     DocSvc -->|"list documents,<br/>presigned download"| IngDocsvc
     IngDocsvc -->|"access token"| Entra
     IngDocsvc -->|"chunk + embed"| DocsvcChroma
+    Bucket -->|"list, read metadata,<br/>download (read-only key)"| IngS3
+    IngS3 -->|"chunk + embed<br/>(source = S3)"| DocsvcChroma
     DocsvcChroma -->|"sme-ingest-docsvc<br/>--build-lexical-index"| LexDb
 ```
 
-`sme-ingest-docsvc` is the main pipeline. The two `ingest_sample_*.py`
-scripts are for developers without DocumentService credentials, and
+`sme-ingest-docsvc` is the main pipeline. `sme-ingest-s3` adds the documents
+of an S3-compatible bucket to the same collection, with the same access rules
+(see [`docs/procedures/s3-ingestion.md`](docs/procedures/s3-ingestion.md)).
+The two `ingest_sample_*.py` scripts are for developers without
+DocumentService credentials, and
 `scripts/import_sample_*.sh` can unpack pre-downloaded inputs into
 `data/input/` (see [Quickstart](#quickstart)). The keyword index is rebuilt
 from the chunks already in Chroma, with no DocumentService access and no
