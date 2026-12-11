@@ -47,6 +47,7 @@ import pymupdf4llm
 
 from sme_chatbot import config
 from sme_chatbot.clients.docsvc import DocSvcAuthError, DocSvcClient, DocSvcNotReady
+from sme_chatbot.ingestion import pipeline
 
 logger = logging.getLogger(__name__)
 
