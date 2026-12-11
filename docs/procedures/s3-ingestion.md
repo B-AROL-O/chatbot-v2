@@ -53,12 +53,29 @@ these are the public DS3 values at the time of writing._
 
 ### MinIO, for local testing
 
+`minio/minio` is no longer on Docker Hub (the pull was refused on
+2026-12-11), and the binaries at `dl.min.io` answer 410. Chainguard's build
+works:
+
 ```bash
-docker run --rm -p 9000:9000 -p 9001:9001 minio/minio server /data --console-address :9001
+docker run -d --name minio -p 9000:9000 -v minio-data:/data \
+  -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin-secret \
+  cgr.dev/chainguard/minio:latest server /data
 ```
 
-Create a bucket and an access key in the console at <http://localhost:9001>, then
-set `S3_ENDPOINT_URL=http://localhost:9000` and `S3_ADDRESSING_STYLE=path`.
+Create a bucket and a read-only user with the MinIO client
+(`cgr.dev/chainguard/minio-client`, command `mc`):
+
+```bash
+mc alias set local http://localhost:9000 minioadmin minioadmin-secret
+mc mb local/docs
+mc admin policy create local chatbot-ro ro-policy.json   # s3:ListBucket, s3:GetObject, s3:GetObjectVersion on docs and docs/*
+mc admin user add local chatbot-reader <secret>
+mc admin policy attach local chatbot-ro --user chatbot-reader
+```
+
+Then set `S3_ENDPOINT_URL=http://localhost:9000`, `S3_ADDRESSING_STYLE=path`,
+`S3_BUCKET=docs` and the reader's key.
 
 ## Business keys: user metadata, or the folder layout
 
@@ -153,8 +170,10 @@ other prefixes. Some cases are refused:
   documents.
 - **After a failed listing:** exit 1, and nothing is removed.
 - **When the listing finds no object at all but the index holds documents
-  from that bucket and prefix:** exit 2. A mistyped prefix does this. If the
-  bucket really is empty, pass `--allow-empty-prune`.
+  from that bucket and prefix:** exit 2, so a bucket emptied by mistake does
+  not empty the index. If it was emptied on purpose, pass
+  `--allow-empty-prune`. A mistyped prefix is harmless: nothing is indexed
+  under it, so there is nothing to prune.
 
 ## Things to know
 

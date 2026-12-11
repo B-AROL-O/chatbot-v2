@@ -366,7 +366,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--allow-empty-prune",
         action="store_true",
-        help="Let --prune empty the index when the listing finds no object at all (a typo in the prefix does that)",
+        help=(
+            "Let --prune remove every indexed document of this bucket and prefix when the listing "
+            "finds no object at all (by default that is refused, in case the bucket was emptied by mistake)"
+        ),
     )
     return parser
 
@@ -443,8 +446,8 @@ def main(argv: list[str] | None = None) -> int:
             if not listed and stale and not args.allow_empty_prune:
                 print(
                     f"The listing of {settings.bucket!r} under prefix {settings.prefix!r} is empty, but "
-                    f"{len(stale)} documents from it are indexed. Check S3_BUCKET/--prefix; pass "
-                    "--allow-empty-prune to remove them all.",
+                    f"{len(stale)} documents from it are indexed. If the bucket was emptied on purpose, "
+                    "pass --allow-empty-prune to remove them all.",
                     file=sys.stderr,
                 )
                 return 2
