@@ -3,7 +3,9 @@
 Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 [GitHub Releases page](https://github.com/B-AROL-O/chatbot-v2/releases).
 
-## Unreleased
+## 2.3.0 — 2026-12-13
+
+New settings default to the 2.2.1 behaviour.
 
 - Changed: `AUTH_MODE` fails closed. An unknown value stops the API at
   startup instead of running in `dev` mode, and `jwt` mode needs
