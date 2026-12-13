@@ -3,6 +3,20 @@
 Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 [GitHub Releases page](https://github.com/B-AROL-O/chatbot-v2/releases).
 
+## Unreleased
+
+- Changed: `AUTH_MODE` fails closed. An unknown value stops the API at
+  startup instead of running in `dev` mode, and `jwt` mode needs
+  `JWT_AUDIENCE` and a GUID `JWT_TENANT_ID`
+- `JWT_REQUIRED_ROLE`: in `jwt` mode, only a token whose `roles` claim
+  contains this app role is served; a valid token without it gets `403`.
+  Without it, any app or user of the tenant holding a token for the audience
+  is accepted, and the API now warns about that at startup
+- `ENABLED_DOMAINS`: comma-separated domain keys to serve; empty (the
+  default) serves all of them. A domain left out is not listed by
+  `GET /health` and gets `422` on `POST /chat/message`; a key that names no
+  domain stops the API at startup
+
 ## 2.2.1 — 2026-12-09
 
 - The GitHub Release now ends with a **Container image** section: the image
@@ -13,10 +27,6 @@ Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 
 All new settings are off by default.
 
-- `JWT_REQUIRED_ROLE`: in `jwt` mode, only a token whose `roles` claim
-  contains this app role is served; a valid token without it gets `403`.
-  Without it, any app or user of the tenant holding a token for the audience
-  is accepted, and the API now warns about that at startup
 - Helm chart for Kubernetes in `charts/chatbotv2/`: the backend, the optional
   Gradio frontend, settings and secrets, the data volume, on-demand ingestion
   and an optional Ingress. See `docs/procedures/kubernetes-deployment.md`
