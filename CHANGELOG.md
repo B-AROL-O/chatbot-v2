@@ -3,6 +3,16 @@
 Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 [GitHub Releases page](https://github.com/B-AROL-O/chatbot-v2/releases).
 
+## Unreleased
+
+- `sme-ingest-s3`: indexes the PDF/DOCX/DOC files of an S3-compatible bucket
+  (Cubbit DS3, MinIO, AWS S3) into the documents domain, next to
+  DocumentService, under the same access rules. Machine and category keys
+  come from the objects' metadata or their folder layout; `--prune` removes
+  deleted files. Configured with `S3_*`; the Helm chart runs it with
+  `ingestion.command: ["sme-ingest-s3"]`. See
+  `docs/procedures/s3-ingestion.md`
+
 ## 2.3.0 — 2026-12-13
 
 New settings default to the 2.2.1 behaviour.
