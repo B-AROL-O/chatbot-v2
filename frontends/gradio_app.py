@@ -41,9 +41,23 @@ def resolve_title(value: str | None) -> str:
 # deployment show its own product name without changing this file.
 GRADIO_TITLE = resolve_title(os.environ.get("GRADIO_TITLE"))
 
+
+def fallback_domains(enabled: str | None, documents_key: str | None) -> list[str]:
+    """The domains to offer when ``GET /health`` can't say: the backend's own settings.
+
+    ``enabled`` and ``documents_key`` are ``ENABLED_DOMAINS`` and ``DOCUMENTS_DOMAIN_KEY``, which
+    this frontend reads from the same environment as the backend (docker-compose passes both
+    containers the same ``.env``). Without them, every domain the backend registers by default.
+    So a deployment that serves only the documents domain never defaults to a domain the
+    backend answers with 422.
+    """
+    listed = [key.strip() for key in (enabled or "").split(",") if key.strip()]
+    return listed or ["sample_cdo", "sample_manuals", (documents_key or "").strip() or "documents"]
+
+
 # Used only if the backend is unreachable at startup, when we can't ask
 # GET /health for the real domain list.
-FALLBACK_DOMAINS = ["sample_cdo", "sample_manuals", "documents"]
+FALLBACK_DOMAINS = fallback_domains(os.environ.get("ENABLED_DOMAINS"), os.environ.get("DOCUMENTS_DOMAIN_KEY"))
 
 _CITATION_FOOTER_MARK = "\n\n— fonte:"
 

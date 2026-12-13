@@ -81,6 +81,15 @@ spec:
             - name: GRADIO_USER_ID
               value: {{ . | quote }}
             {{- end }}
+            {{- /* The two backend settings that name the served domains, so the frontend's
+                   fallback list (used when /health can't be reached) matches the backend.
+                   gradio.config wins if it sets one. */}}
+            {{- range $key := list "ENABLED_DOMAINS" "DOCUMENTS_DOMAIN_KEY" }}
+            {{- if and (hasKey $.Values.config $key) (not (hasKey $.Values.gradio.config $key)) }}
+            - name: {{ $key }}
+              value: {{ index $.Values.config $key | toString | quote }}
+            {{- end }}
+            {{- end }}
             {{- range $key, $value := .Values.gradio.config }}
             - name: {{ $key }}
               value: {{ $value | toString | quote }}

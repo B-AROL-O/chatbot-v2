@@ -208,3 +208,24 @@ def test_gradio_title_env_reaches_the_page(monkeypatch):
     finally:
         monkeypatch.delenv("GRADIO_TITLE")
         importlib.reload(gradio_app)
+
+
+# ---------------------------------------------------------------------------
+# Fallback domains follow the backend's settings (ENABLED_DOMAINS, DOCUMENTS_DOMAIN_KEY)
+# ---------------------------------------------------------------------------
+
+
+def test_the_fallback_offers_only_the_enabled_domains():
+    """ENABLED_DOMAINS=documents: with /health down, Gradio must not default to sample_cdo,
+    which the backend answers with 422."""
+    assert gradio_app.fallback_domains("documents", None) == ["documents"]
+    assert gradio_app.fallback_domains(" reports , sample_manuals ", None) == ["reports", "sample_manuals"]
+
+
+def test_the_fallback_names_the_documents_domain_by_its_key():
+    assert gradio_app.fallback_domains(None, "tsr") == ["sample_cdo", "sample_manuals", "tsr"]
+
+
+def test_without_settings_the_fallback_is_every_default_domain():
+    assert gradio_app.fallback_domains(None, None) == ["sample_cdo", "sample_manuals", "documents"]
+    assert gradio_app.fallback_domains(" , ", "  ") == ["sample_cdo", "sample_manuals", "documents"]

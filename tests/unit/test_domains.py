@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+
+import pytest
 
 from sme_chatbot.core import domains
 from sme_chatbot.core.events import RequestIdentity
@@ -101,3 +106,82 @@ def test_documents_domain_for_follows_the_configured_key(monkeypatch):
     domain = domains.documents_domain_for(RequestIdentity(), "Quanto pesa?")
     assert domain.key == "tsr"
     assert domain.title == "TSR"
+
+
+# ---------------------------------------------------------------------------
+# ENABLED_DOMAINS: serve only the listed domains
+# ---------------------------------------------------------------------------
+
+_REGISTERED = ["sample_cdo", "sample_manuals", "documents"]
+
+
+def test_an_empty_setting_keeps_every_domain():
+    assert domains.enabled_keys(_REGISTERED, "") == _REGISTERED
+    assert domains.enabled_keys(_REGISTERED, "  ") == _REGISTERED
+
+
+def test_the_setting_keeps_only_the_listed_domains():
+    assert domains.enabled_keys(_REGISTERED, "documents") == ["documents"]
+    assert domains.enabled_keys(_REGISTERED, " documents , sample_cdo ") == ["sample_cdo", "documents"]
+
+
+@pytest.mark.parametrize("setting", ["document", "documents,sample_orders"])
+def test_a_key_that_names_no_domain_stops_startup(setting):
+    with pytest.raises(ValueError, match="unknown domain"):
+        domains.enabled_keys(_REGISTERED, setting)
+
+
+@pytest.mark.parametrize("setting", [",", " , "])
+def test_a_setting_with_no_key_says_so(setting):
+    with pytest.raises(ValueError, match="lists no domain"):
+        domains.enabled_keys(_REGISTERED, setting)
+
+
+def _run(script: str, **env) -> subprocess.CompletedProcess:
+    """``script`` in a fresh interpreter, with ``env`` over the defaults below."""
+    return subprocess.run(
+        [sys.executable, "-c", script],
+        env={**os.environ, "ENABLED_DOMAINS": "", "DOCUMENTS_DOMAIN_KEY": "", "AUTH_MODE": "dev", **env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _served_domains(**env) -> subprocess.CompletedProcess:
+    """What a fresh backend process serves with ``env``: the API applies the setting at startup."""
+    return _run(
+        "from sme_chatbot.api.main import create_app; create_app(); "
+        "from sme_chatbot.core.domains import DOMAINS; print(sorted(DOMAINS))",
+        **env,
+    )
+
+
+def test_importing_the_domains_ignores_the_setting():
+    """The eval CLI and ingestion import sme_chatbot.core: a typo must not stop them, and the
+    test suites must see every domain whatever the developer's .env says."""
+    out = _run(
+        "from sme_chatbot.core.domains import DOMAINS; import sme_chatbot.core.content_filter; "
+        "print(sorted(DOMAINS))",
+        ENABLED_DOMAINS="docments",
+    )
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "['documents', 'sample_cdo', 'sample_manuals']"
+
+
+def test_a_backend_with_enabled_domains_serves_only_those():
+    out = _served_domains(ENABLED_DOMAINS="documents")
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "['documents']"
+
+
+def test_a_backend_without_the_setting_serves_every_domain():
+    out = _served_domains()
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "['documents', 'sample_cdo', 'sample_manuals']"
+
+
+def test_a_backend_with_a_mistyped_domain_does_not_start():
+    out = _served_domains(ENABLED_DOMAINS="docments")
+    assert out.returncode != 0
+    assert "ENABLED_DOMAINS" in out.stderr

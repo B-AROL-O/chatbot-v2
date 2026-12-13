@@ -98,6 +98,16 @@ gradio="$(helm template t "$CHART" -f "$FULL" --show-only templates/gradio-deplo
 expect_no_match "frontend gets no Secret" "secretRef|secretKeyRef" "$gradio"
 expect_no_match "frontend gets no backend settings" "configMapRef|LLM_" "$gradio"
 expect_match "frontend reaches the API Service" 'value: "http://t-chatbotv2-api:8000"' "$gradio"
+expect_match "frontend gets ENABLED_DOMAINS from config" 'name: ENABLED_DOMAINS' "$gradio"
+expect_match "frontend gets DOCUMENTS_DOMAIN_KEY from config" 'name: DOCUMENTS_DOMAIN_KEY' "$gradio"
+override="$(helm template t "$CHART" -f "$FULL" --set gradio.config.ENABLED_DOMAINS=sample_cdo \
+  --show-only templates/gradio-deployment.yaml)"
+expect_match "gradio.config overrides ENABLED_DOMAINS" 'value: "sample_cdo"' "$override"
+if [[ "$(grep -c 'name: ENABLED_DOMAINS' <<<"$override")" == 1 ]]; then
+  pass "ENABLED_DOMAINS set once when overridden"
+else
+  fail "ENABLED_DOMAINS set once when overridden"
+fi
 api="$(helm template t "$CHART" -f "$FULL" --show-only templates/api-deployment.yaml)"
 expect_no_match "ReadWriteMany volume: rolling update" "type: Recreate" "$api"
 expect_match "extra volume mounted in the backend" "mountPath: /etc/otlp-tls" "$api"

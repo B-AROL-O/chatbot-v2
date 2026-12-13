@@ -18,7 +18,46 @@ Controlled by `AUTH_MODE` (see `.env.example`):
 | Mode | Behavior |
 | ---- | -------- |
 | `dev` (default) | No `Authorization` required. Optional `X-User-Id` header sets the caller's `user_id`; identity is otherwise unrestricted. |
-| `jwt` | Requires `Authorization: Bearer <token>`, validated against Entra ID (JWKS fetched lazily and cached for 1h). A validated token currently still yields an unrestricted identity — claim→scope mapping is a stub (see `api/auth.py`). |
+| `jwt` | Requires `Authorization: Bearer <token>`, validated against Entra ID. A validated token currently still yields an unrestricted identity — claim→scope mapping is a stub (see `api/auth.py`). |
+
+`AUTH_MODE` is read in any case. When the API starts, any value other than
+`dev` or `jwt` stops it instead of falling back to `dev`; the other programs
+that read the same `.env` (ingestion, eval) are not affected. In `dev` mode the
+backend logs a warning at startup.
+
+In `jwt` mode, the API does not start unless `JWT_AUDIENCE` is set and
+`JWT_TENANT_ID` is the tenant's GUID. A token is accepted only when all of these hold:
+
+- **Signature:** made by a key in the tenant's published signing keys (JWKS).
+- **Issuer:** the configured tenant, in either format:
+  `https://login.microsoftonline.com/<tenant>/v2.0` (v2.0 tokens) or
+  `https://sts.windows.net/<tenant>/` (v1.0 tokens, which an app
+  registration gets when it leaves `accessTokenAcceptedVersion` unset).
+- **`tid` claim:** the configured tenant. Entra signing keys are shared
+  across tenants, so the signature alone does not prove where a token came from.
+- **`aud` claim:** one of the values in `JWT_AUDIENCE`, a comma-separated list.
+  A v1.0 token's `aud` is the resource the caller requested, either the API's
+  client-id GUID or its App ID URI (for example `api://chatbot`); list both
+  when callers differ.
+- **Expiry:** not expired.
+- **`roles` claim**, only when `JWT_REQUIRED_ROLE` is set: contains that app
+  role, compared exactly. A token that passes every check above but lacks the
+  role gets `403`, not `401`: it is valid, but its holder is not the client the
+  API serves.
+
+Without `JWT_REQUIRED_ROLE`, any app or user of the tenant that can obtain a
+token for the audience is accepted, which Entra allows unless the API's
+enterprise app has "Assignment required" on. Where one client should be the
+only caller, give it an app role and set `JWT_REQUIRED_ROLE` to the role's
+value. The API logs a warning at startup in `jwt` mode without it.
+
+The signing keys are fetched on first use and cached for an hour. A token
+naming an unknown key (`kid`) triggers a fresh download at most once a
+minute, and so does a failed download: while the key endpoint is down, requests
+share one attempt and fail fast instead of queuing behind each other. Until the
+minute has passed they reuse the keys already held, or fail with the last error
+if there are none. The keys can rotate without letting junk tokens trigger a
+download on every request.
 
 Handlers and tools never see the raw header/token — only the resolved
 `RequestIdentity` (`user_id`, `permitted_document_ids`, `scopes`,
@@ -93,7 +132,7 @@ Request body:
 
 | Field | Required | Notes |
 | ----- | -------- | ----- |
-| `domain` | yes | One of the `GET /health` domain keys (`sample_cdo`, `sample_manuals`, `documents`). Unknown key → `422`. |
+| `domain` | yes | One of the `GET /health` domain keys (`sample_cdo`, `sample_manuals`, `documents` by default; `ENABLED_DOMAINS` can leave some out). Unknown or disabled key → `422`. |
 | `message` | yes | The user's latest turn. |
 | `history` | no (default `[]`) | Prior turns, `role` restricted to `user`/`assistant`. |
 | `stream` | no (default `true`) | See below. |

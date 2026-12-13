@@ -9,6 +9,7 @@ config:
   CHAT_TOOL_CONCURRENCY: 4
   REQUIRE_SCOPE: true
   DOCUMENTS_DOMAIN_KEY: reports
+  ENABLED_DOMAINS: reports
   DOCUMENTS_DOMAIN_TITLE: Service Reports
   OTEL_METRICS_ENABLED: true
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.monitoring:4318
