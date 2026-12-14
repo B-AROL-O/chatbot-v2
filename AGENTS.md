@@ -204,8 +204,8 @@ eval runner (`test_eval_dataset.py`, `test_eval_scoring.py`, `test_eval_report.p
 `test_eval_runner.py`) — the scoring suite is the load-bearing one: it pins the
 chapter-reference/matricola filters that keep `anchor_recall` from scoring
 answers against their own cross-references. The eval tests run on the synthetic set in
-`tests/fixtures/eval/`; `test_eval_golden_set.py` pins the real golden set and runs only
-when the eval repo is checked out at `data/eval/` (skipped otherwise).
+`tests/fixtures/eval/`. Oracles on a real golden set belong to the deployment that owns
+it, not to this repo.
 
 ## Linting
 

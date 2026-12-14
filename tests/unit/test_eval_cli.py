@@ -3,7 +3,7 @@
 Uses ``--dry-run`` against the three synthetic sets in ``tests/fixtures/eval/``
 (``$EVAL_DATASETS_DIR`` pointed there), so no backend is involved. The question
 IDs are unique across the files, which is what lets one ID list span them; the
-same property of the real sets is pinned in ``test_eval_golden_set.py``.
+same property of the real sets is for the deployment that owns them to pin.
 """
 
 from __future__ import annotations
