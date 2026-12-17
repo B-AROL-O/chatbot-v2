@@ -73,15 +73,16 @@ services:
       - GRADIO_USER_ID
       - LOG_LEVEL
     # The image's HEALTHCHECK probes the backend on :8000, which this
-    # container doesn't serve: probe Gradio's own :7860 instead. GET /config
-    # is served by Gradio itself and answers even while the backend is down,
-    # so this reports the frontend's health, not the backend's.
+    # container doesn't serve: probe Gradio's own :7860 instead. GET / is
+    # served by Gradio itself and answers even while the backend is down, so
+    # this reports the frontend's health, not the backend's. Not GET /config:
+    # it answers 401 when a login is set (GRADIO_AUTH_USERNAME).
     healthcheck:
       test:
         - CMD
         - python
         - -c
-        - import urllib.request; urllib.request.urlopen('http://localhost:7860/config', timeout=4)
+        - import urllib.request; urllib.request.urlopen('http://localhost:7860/', timeout=4)
       interval: 30s
       timeout: 5s
       start_period: 30s

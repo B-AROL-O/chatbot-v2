@@ -147,7 +147,7 @@ The image declares a `HEALTHCHECK` that polls `GET /health` on port 8000, so
 `chatbot-gradio` declares `depends_on: condition: service_healthy`, so
 `docker compose up` starts it only after the backend is healthy. Nothing
 listens on :8000 in `chatbot-gradio`, so compose overrides the image's
-healthcheck for it with one that polls Gradio's own `GET /config` on :7860.
+healthcheck for it with one that polls Gradio's own `GET /` on :7860.
 That endpoint answers even while the backend is down, so `(healthy)` there
 means the frontend is up, not the backend.
 
@@ -207,6 +207,8 @@ the frontend needs another. Key ones (full reference: `.env.example`):
 | `ENABLED_DOMAINS` | Comma-separated domain keys to serve. Empty (default) serves all of them, the sample domains included, or only the documents domain when `REQUIRE_SCOPE=true`. A left-out domain is missing from `GET /health` and gets `422` on `POST /chat/message`; its store is not warmed. A key that names no domain stops the API at startup. **Set it wherever real users are**, to the documents domain's key alone: the `DOCUMENTS_DOMAIN_KEY` value, `documents` by default. The sample domains expose order data. `chatbot-gradio` reads it too, from the same `.env`, so its fallback list (used when `/health` can't be reached at startup) offers only served domains |
 | `CHATBOT_API_URL` | Set automatically for `chatbot-gradio` in `docker-compose.yml` |
 | `GRADIO_TITLE` | Page heading of the Gradio frontend, also used as the backend's name in its description line. Default `SME Chatbot`; blank means the default. Read at startup |
+| `GRADIO_AUTH_USERNAME`, `GRADIO_AUTH_PASSWORD` | Login every visitor of the Gradio frontend must enter. Set both or neither; unset means no login |
+| `CHATBOT_SHARE` | `true` also publishes the frontend on a public `gradio.live` link. The frontend refuses to start with it unless the login above is set. Default `false` |
 | `RETRIEVAL_WARMUP` | `off` (default), `on` or `full` — load the retrieval stores at startup instead of on the first request; see below |
 | `HF_TOKEN` | Hugging Face token (only needed if the embedding model is gated) |
 | `LOG_LEVEL` | Python log level — `INFO` (default) or `DEBUG`. `DEBUG` also logs each user message, answer and tool call (search queries, SQL); `INFO` never does |
