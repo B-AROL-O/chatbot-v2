@@ -97,9 +97,17 @@ fi
 
 echo "INFO: Setup tau"
 
+# tau 0.5.0 renamed the PyPI package from tau-ai to tau, and `tau update`
+# cannot switch package names: replace an existing tau-ai tool install first.
+# https://github.com/huggingface/tau/releases/tag/v0.5.0
+if uv tool list 2>/dev/null | grep -q '^tau-ai '; then
+	echo "DEBUG: migrating tau from the old tau-ai package"
+	uv tool uninstall tau-ai
+fi
+
 if ! command -v tau &>/dev/null; then
 	echo "DEBUG: tau not found in PATH, let us install it"
-	uv tool install tau-ai
+	uv tool install tau
 fi
 
 echo "INFO: Setup shell completions for CLI tools"
