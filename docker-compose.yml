@@ -20,8 +20,12 @@ services:
   chatbot-api:
     image: *chatbot-image
     build: .
+    # Loopback only by default: with AUTH_MODE=dev (the .env.example default)
+    # this port answers anyone, with every document and the whole CDO
+    # database. Set CHATBOT_BIND_ADDRESS=0.0.0.0 in .env to expose it, only
+    # with AUTH_MODE=jwt or behind an authenticating proxy.
     ports:
-      - "8000:8000"
+      - "${CHATBOT_BIND_ADDRESS:-127.0.0.1}:8000:8000"
     env_file:
       - path: .env
         required: false
@@ -45,8 +49,9 @@ services:
     # synced and its bin/ is on PATH (see Dockerfile), so the venv's own
     # python is used directly.
     command: python frontends/gradio_app.py
+    # Loopback only by default, like chatbot-api: Gradio has no login.
     ports:
-      - "7860:7860"
+      - "${CHATBOT_BIND_ADDRESS:-127.0.0.1}:7860:7860"
     environment:
       - CHATBOT_API_URL=http://chatbot-api:8000
       - GRADIO_SERVER_NAME=0.0.0.0
