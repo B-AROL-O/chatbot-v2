@@ -26,7 +26,13 @@ from sme_chatbot.api.schemas import Citation as CitationSchema
 from sme_chatbot.api.streaming import error_sse, event_to_sse
 from sme_chatbot.core.chat import stream_chat
 from sme_chatbot.core.domains import DOMAINS, apply_enabled_domains, documents_domain_for
-from sme_chatbot.core.events import DoneEvent, ErrorEvent, RequestIdentity
+from sme_chatbot.core.events import (
+    DoneEvent,
+    ErrorEvent,
+    RequestIdentity,
+    internal_error_message,
+    new_error_ref,
+)
 from sme_chatbot.telemetry import names as metric_names
 from sme_chatbot.telemetry.recorder import ERROR_CANCELLED, NULL_RECORDER, NullRecorder, error_type_of
 from sme_chatbot.tools.warmup import warm_up
@@ -363,9 +369,10 @@ def _stream_events(
             outcome, error_type = metric_names.OUTCOME_DISCONNECTED, ERROR_CANCELLED
         raise
     except Exception as exc:  # broad on purpose: must not crash the SSE stream
-        logger.exception("chat/message: uncaught error while streaming")
+        ref = new_error_ref()
+        logger.exception("chat/message: uncaught error while streaming (ref %s)", ref)
         outcome, error_type = metric_names.OUTCOME_ERROR, error_type_of(exc)
-        yield error_sse(str(exc))
+        yield error_sse(internal_error_message(ref))
     finally:
         events.close()
         _finish_request(
@@ -397,7 +404,8 @@ def _collect_response(
             elif isinstance(event, ErrorEvent):
                 error = event
     except Exception as exc:  # broad on purpose: uncaught generator exception -> 500
-        logger.exception("chat/message: uncaught error (non-streaming)")
+        ref = new_error_ref()
+        logger.exception("chat/message: uncaught error (non-streaming) (ref %s)", ref)
         _finish_request(
             domain_key,
             identity,
@@ -408,7 +416,7 @@ def _collect_response(
             turn_started=turn_started,
             error_type=error_type_of(exc),
         )
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail=internal_error_message(ref)) from exc
 
     _finish_request(
         domain_key,

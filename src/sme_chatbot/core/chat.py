@@ -55,6 +55,8 @@ from .events import (
     TokenEvent,
     ToolCallEvent,
     ToolResultEvent,
+    internal_error_message,
+    new_error_ref,
 )
 from .llm_api import CHAT_COMPLETIONS, open_stream
 
@@ -866,6 +868,7 @@ def stream_chat(
             logger.warning("stream_chat: provider rejected function tools with reasoning_effort: %s", exc)
             yield ErrorEvent(message=_TOOLS_WITH_REASONING_MESSAGE.format(llm_api=llm_api), error_type=error_type)
             return
-        logger.exception("stream_chat: unrecoverable error")
-        yield ErrorEvent(message=str(exc), error_type=error_type)
+        ref = new_error_ref()
+        logger.exception("stream_chat: unrecoverable error (ref %s)", ref)
+        yield ErrorEvent(message=internal_error_message(ref), error_type=error_type)
         return
