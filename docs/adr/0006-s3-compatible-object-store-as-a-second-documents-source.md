@@ -35,8 +35,10 @@ access keys come from, and what happens when an object is deleted.
   `VersionId`, or the ETag on a bucket without versioning. Chunk ids carry a hash
   of the version, because S3 has no ordered version numbers.
 - The business keys (`serial`, `category`, `customer`, `language`) come from
-  the object's user metadata, else from `S3_KEY_PATTERN` matched against the
-  key. The access filter of ADR-0003 applies to them unchanged.
+  the object's user metadata and from `S3_KEY_PATTERN` matched against the
+  key. When both give a key and disagree, the object is skipped with a
+  warning, so metadata cannot move a file out of the folder it was written
+  to. The access filter of ADR-0003 applies to them unchanged.
 - Deleted objects are removed only by `--prune`. Prune runs only after a
   complete, successful listing. It is refused with `--limit`, and refused when
   the listing is empty unless `--allow-empty-prune` is given. It deletes only
@@ -48,7 +50,8 @@ access keys come from, and what happens when an object is deleted.
 - An operator can make a document searchable by uploading it to a bucket,
   and a deployment can run without DocumentService.
 - Access control still depends on the business keys being right. For S3, the
-  person who uploads a file sets them, through metadata or its folder. A file
+  person who uploads a file sets them, through metadata or its folder, so
+  write access to the bucket decides who can see each document. A file
   with no `serial` is visible to every user who is not restricted to
   particular machines.
 - `read_pages` still selects by `filename`, so a DocumentService document and

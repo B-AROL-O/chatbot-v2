@@ -26,11 +26,11 @@ never writes to the bucket, so do not give it a key that can.
 | `S3_PREFIX` | _(empty)_ | only keys starting with this are listed; `--prefix` overrides it |
 | `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | none | the read-only key (secrets) |
 | `S3_ADDRESSING_STYLE` | `auto` | `path` for most self-hosted stores (MinIO), `virtual`, or `auto` |
-| `S3_VERIFY_SSL` | `true` | verify the endpoint's TLS certificate |
+| `S3_VERIFY_SSL` | `true` | verify the endpoint's TLS certificate; `false` (like an `http://` endpoint) logs a warning |
 | `S3_CA_BUNDLE` | _(empty)_ | CA bundle file for a private endpoint; wins over `S3_VERIFY_SSL` |
-| `S3_KEY_PATTERN` | `{category}/{serial}/{filename}` | where business keys come from when an object has no metadata for them (below) |
+| `S3_KEY_PATTERN` | `{category}/{serial}/{filename}` | where business keys come from when an object has no metadata for them; metadata must agree with it (below) |
 | `S3_SOURCE_LABEL` | `S3` | stored as the chunks' `source`; `--prune` deletes only chunks with it |
-| `S3_MAX_OBJECT_MB` | `200` | larger objects are skipped |
+| `S3_MAX_OBJECT_MB` | `200` | larger objects are skipped, and a download stops once it passes this |
 
 If the endpoint, bucket or key is missing, the command exits with code 2 and
 names the missing settings, before it opens the vector store.
@@ -77,6 +77,12 @@ mc admin policy attach local chatbot-ro --user chatbot-reader
 Then set `S3_ENDPOINT_URL=http://localhost:9000`, `S3_ADDRESSING_STYLE=path`,
 `S3_BUCKET=docs` and the reader's key.
 
+`sme-ingest-s3` logs a warning on an `http://` endpoint or with
+`S3_VERIFY_SSL=false`. The access key stays safe either way, because requests
+are signed rather than sending the secret. But someone on the network path
+could rewrite the `x-amz-meta-*` headers, which decide who may see each
+document. Use a verified `https://` endpoint outside local development.
+
 ## Business keys: user metadata, or the folder layout
 
 The access filter ([ADR-0003](../adr/0003-access-filtering-via-business-key-metadata-at-query-time.md))
@@ -92,19 +98,30 @@ and the machine scope of a conversation work on four chunk keys: `serial`,
      --metadata serial=91123,category=manual,language=it
    ```
 
-2. **Otherwise, its key**, matched by `S3_KEY_PATTERN` relative to `S3_PREFIX`.
+2. **Its key**, matched by `S3_KEY_PATTERN` relative to `S3_PREFIX`.
    With the default `{category}/{serial}/{filename}`, the key
    `manual/91123/Manuale.pdf` gives `category=manual` and `serial=91123`. Each
    placeholder matches one folder, and the last one takes the rest of the key.
    Only the four names above are used; other names, such as `{filename}`, only
    mark a position. Set `S3_KEY_PATTERN=` (empty) to use user metadata only.
 
-User metadata wins when the two disagree. `serial`, `category` and `customer`
-are stored lowercase; `language` as given. A key that neither source provides
-is left out, so a document with no `serial` is only seen by users who are not
-restricted to particular machines. The run logs a warning for each object that
-gets no keys at all. Other `x-amz-meta-*` entries are stored too, with their
-values lowercased, but they never replace a key the pipeline sets.
+Each key comes from whichever of the two gives it. **When both give a key and
+the values differ, the object is skipped with a warning** (case is ignored when
+comparing). A bucket often limits who may write by folder, so metadata must not
+relabel a file as another folder's: `x-amz-meta-serial=m222` on
+`manual/m111/Manuale.pdf` would otherwise put the file in machine M222's
+answers. Fix the metadata or move the file, and the next run indexes it.
+
+Whoever can write to the bucket decides who can see each document, through
+its folder or, for keys the folder does not set, its metadata. Grant write
+access with that in mind.
+
+`serial`, `category` and `customer` are stored lowercase; `language` as given.
+A key that neither source provides is left out, so a document with no `serial`
+is only seen by users who are not restricted to particular machines. The run
+logs a warning for each object that gets no keys at all. Other `x-amz-meta-*`
+entries are stored too, with their values lowercased, but they never replace a
+key the pipeline sets.
 
 Each chunk also records `filename` (the key relative to `S3_PREFIX`, which is
 what citations show), `s3_bucket` and `s3_key`.
@@ -131,6 +148,10 @@ For each object:
 
 - Folder markers, other extensions (matched case-insensitively), empty objects
   and objects over `S3_MAX_OBJECT_MB` are skipped, and the reason is logged.
+  The size is checked in the listing, again just before the download, and
+  while downloading.
+- An object whose metadata contradicts its key on a business key is skipped,
+  and the reason is logged.
 - The document id is `s3-` plus a hash of `<bucket>/<key>`, so it is stable and
   never a DocumentService id. Its version is the S3 `VersionId` on a versioned
   bucket, otherwise the ETag.

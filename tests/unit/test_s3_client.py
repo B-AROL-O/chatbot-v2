@@ -13,7 +13,7 @@ import pytest
 from botocore.response import StreamingBody
 from botocore.stub import ANY, Stubber
 
-from sme_chatbot.clients.s3 import S3AccessError, S3Head, S3ObjectChanged, S3Settings, S3Source
+from sme_chatbot.clients.s3 import S3AccessError, S3Head, S3ObjectChanged, S3ObjectTooLarge, S3Settings, S3Source
 
 SETTINGS = S3Settings(
     endpoint_url="https://s3.example.com",
@@ -125,6 +125,42 @@ def test_download_without_versioning_sends_if_match_only(stubbed, tmp_path):
         {"Bucket": "docs", "Key": "k.pdf", "IfMatch": '"e1"'},
     )
     source.download("k.pdf", S3Head(etag="e1", version_id=None, size=1, metadata={}), tmp_path / "x.pdf")
+
+
+def test_download_stops_past_max_bytes_and_leaves_no_file(stubbed, tmp_path, monkeypatch):
+    monkeypatch.setattr("sme_chatbot.clients.s3.DOWNLOAD_CHUNK_BYTES", 4)
+    source, stubber = stubbed
+    data = b"0123456789abcdef"
+    stubber.add_response(
+        "get_object",
+        # The store announces a small object but streams more.
+        {"Body": StreamingBody(io.BytesIO(data), len(data))},
+        {"Bucket": "docs", "Key": "k.pdf", "IfMatch": '"e1"'},
+    )
+    dest = tmp_path / "x.pdf"
+    with pytest.raises(S3ObjectTooLarge):
+        source.download("k.pdf", S3Head(etag="e1", version_id=None, size=4, metadata={}), dest, max_bytes=8)
+    assert not dest.exists()
+
+
+@pytest.mark.parametrize(
+    ("changes", "warned"),
+    [
+        ({}, False),
+        ({"endpoint_url": "http://localhost:9000"}, True),
+        ({"endpoint_url": "HTTP://minio:9000"}, True),
+        ({"verify_ssl": False}, True),
+        ({"verify_ssl": False, "ca_bundle": "/etc/ssl/private-ca.pem"}, False),
+    ],
+)
+def test_insecure_transport_is_warned_about(changes, warned, caplog):
+    import dataclasses
+
+    settings = dataclasses.replace(SETTINGS, **changes)
+    with caplog.at_level("WARNING", logger="sme_chatbot.clients.s3"):
+        S3Source(settings).client  # noqa: B018 - building the client is what logs
+    assert ("not protected in transit" in caplog.text) is warned
+    assert "super-secret-value" not in caplog.text
 
 
 def test_download_of_a_replaced_object_raises_changed(stubbed, tmp_path):
