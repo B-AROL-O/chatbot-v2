@@ -415,7 +415,9 @@ def test_non_stream_generator_exception_returns_500(app_client, set_stream_chat)
         "/chat/message", json={"domain": "sample_manuals", "message": "hi", "stream": False}
     )
     assert resp.status_code == 500
-    assert "kaboom" in resp.json()["detail"]
+    detail = resp.json()["detail"]
+    assert "kaboom" not in detail  # exception text stays in the log
+    assert detail.startswith("Internal error (ref ")
 
 
 def test_stream_error_event_emits_terminal_error_sse(app_client, set_stream_chat):
@@ -441,7 +443,9 @@ def test_stream_generator_exception_emits_terminal_error_sse(app_client, set_str
 
     events = parse_sse(raw)
     assert events[-1][0] == "error"
-    assert "kaboom" in events[-1][1]["message"]
+    message = events[-1][1]["message"]
+    assert "kaboom" not in message  # exception text stays in the log
+    assert message.startswith("Internal error (ref ")
 
 
 # ---------------------------------------------------------------------------
