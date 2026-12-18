@@ -245,7 +245,8 @@ S3_VERIFY_SSL = _get_bool("S3_VERIFY_SSL", "true")
 S3_CA_BUNDLE = os.environ.get("S3_CA_BUNDLE", "").strip()
 # Where an object's business keys come from when its user metadata
 # (x-amz-meta-serial, ...) lacks them: placeholders matched against the key
-# relative to S3_PREFIX. Empty = user metadata only.
+# relative to S3_PREFIX; an object whose metadata disagrees with it is
+# skipped. Empty = user metadata only.
 S3_KEY_PATTERN = os.environ.get("S3_KEY_PATTERN", "{category}/{serial}/{filename}").strip()
 # Stored as the chunks' `source` (shown as the citation's repository); --prune
 # only ever deletes chunks carrying it.

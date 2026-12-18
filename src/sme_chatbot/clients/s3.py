@@ -40,6 +40,10 @@ class S3ObjectChanged(S3Error):
     """The object changed (or vanished) between listing and download."""
 
 
+class S3ObjectTooLarge(S3Error):
+    """A download passed its size limit; nothing is left on disk."""
+
+
 @dataclass(frozen=True)
 class S3Settings:
     endpoint_url: str
@@ -65,6 +69,20 @@ class S3Settings:
             verify_ssl=config.S3_VERIFY_SSL,
             ca_bundle=config.S3_CA_BUNDLE,
         )
+
+    def insecure_transport(self) -> list[str]:
+        """Why responses from the endpoint could be altered in transit, if they could.
+
+        SigV4 never sends the secret, but without verified TLS someone on the
+        network path can rewrite the ``x-amz-meta-*`` headers the access keys
+        come from.
+        """
+        reasons = []
+        if self.endpoint_url.lower().startswith("http://"):
+            reasons.append("S3_ENDPOINT_URL uses plain http://")
+        elif not self.ca_bundle and not self.verify_ssl:
+            reasons.append("S3_VERIFY_SSL=false")
+        return reasons
 
     def missing(self) -> list[str]:
         """Names of the required settings that are empty."""
@@ -129,6 +147,15 @@ class S3Source:
             from botocore.config import Config
 
             s = self.settings
+            insecure = s.insecure_transport()
+            if insecure:
+                logger.warning(
+                    "%s: responses from %s are not protected in transit, so the object "
+                    "metadata that decides who may see each document could be altered. "
+                    "Use a verified https:// endpoint outside local development.",
+                    ", ".join(insecure),
+                    s.endpoint_url,
+                )
             self._client = boto3.client(
                 "s3",
                 endpoint_url=s.endpoint_url,
@@ -184,12 +211,14 @@ class S3Source:
             metadata={str(k).lower(): str(v) for k, v in (response.get("Metadata") or {}).items()},
         )
 
-    def download(self, key: str, head: S3Head, dest: Path) -> Path:
+    def download(self, key: str, head: S3Head, dest: Path, *, max_bytes: int | None = None) -> Path:
         """Stream exactly the content ``head`` described into ``dest``.
 
         Pinned with ``IfMatch`` (and ``VersionId`` on a versioned bucket): if the
         object was replaced in between, ``S3ObjectChanged`` is raised instead of
-        returning the other content.
+        returning the other content. With ``max_bytes``, the download stops and
+        ``S3ObjectTooLarge`` is raised once more than that has arrived, whatever
+        size the store announced.
         """
         from botocore.exceptions import ClientError
 
@@ -206,10 +235,17 @@ class S3Source:
         dest = Path(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
         body = response["Body"]
+        written = 0
         try:
             with dest.open("wb") as fh:
                 for chunk in iter(lambda: body.read(DOWNLOAD_CHUNK_BYTES), b""):
+                    written += len(chunk)
+                    if max_bytes is not None and written > max_bytes:
+                        raise S3ObjectTooLarge(f"{key}: more than {max_bytes} bytes")
                     fh.write(chunk)
+        except S3ObjectTooLarge:
+            dest.unlink(missing_ok=True)
+            raise
         finally:
             body.close()
         return dest

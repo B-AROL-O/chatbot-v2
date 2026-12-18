@@ -16,8 +16,10 @@ Per object (business rules BR-1..BR-12 of issue #49):
 - the download is pinned to the version just read, so a file replaced
   mid-run is skipped and picked up next time, never half old, half new;
 - ``serial``/``category``/``customer``/``language`` come from the object's
-  user metadata (``x-amz-meta-serial``...), else from ``S3_KEY_PATTERN``
-  matched against the key relative to the prefix;
+  user metadata (``x-amz-meta-serial``...) and from ``S3_KEY_PATTERN``
+  matched against the key relative to the prefix; an object whose metadata
+  and key disagree on one of them is skipped with a warning, so a key in
+  another folder's metadata cannot move a document out of its folder;
 - ``--prune`` deletes the S3 chunks (this bucket, this prefix) whose object
   was not in a complete listing. It never touches DocumentService chunks.
 
@@ -42,7 +44,15 @@ from typing import Any
 import chromadb
 
 from sme_chatbot import config
-from sme_chatbot.clients.s3 import S3AccessError, S3Head, S3Object, S3ObjectChanged, S3Settings, S3Source
+from sme_chatbot.clients.s3 import (
+    S3AccessError,
+    S3Head,
+    S3Object,
+    S3ObjectChanged,
+    S3ObjectTooLarge,
+    S3Settings,
+    S3Source,
+)
 from sme_chatbot.ingestion import ingest_docsvc, pipeline
 
 logger = logging.getLogger(__name__)
@@ -115,13 +125,21 @@ def compile_key_pattern(pattern: str) -> re.Pattern[str] | None:
     return re.compile(regex)
 
 
+class BusinessKeyConflict(ValueError):
+    """An object's user metadata and its key give different values for a business key."""
+
+
 def resolve_business_keys(
     user_metadata: dict[str, str], rel_key: str, pattern: re.Pattern[str] | None
 ) -> dict[str, str]:
     """``serial``/``category``/``customer``/``language`` for one object.
 
-    User metadata wins over the key pattern; a key neither provides is left
-    out (the chunk is then visible only to identities not restricted on it).
+    Each key comes from the user metadata or the key pattern, whichever gives
+    it. When both give it and the values differ (compared case-insensitively),
+    ``BusinessKeyConflict`` is raised: a bucket often limits who may write by
+    folder, so metadata must not relabel a document as another folder's. A
+    key neither provides is left out (the chunk is then visible only to
+    identities not restricted on it).
     """
     from_path: dict[str, str] = {}
     if pattern is not None:
@@ -129,10 +147,18 @@ def resolve_business_keys(
         if match:
             from_path = match.groupdict()
     keys: dict[str, str] = {}
+    conflicts: list[str] = []
     for name in BUSINESS_KEYS:
-        value = (user_metadata.get(name) or "").strip() or (from_path.get(name) or "").strip()
+        from_meta = (user_metadata.get(name) or "").strip()
+        from_key = (from_path.get(name) or "").strip()
+        if from_meta and from_key and from_meta.lower() != from_key.lower():
+            conflicts.append(f"{name}: metadata {from_meta!r}, key {from_key!r}")
+            continue
+        value = from_meta or from_key
         if value:
             keys[name] = value.lower() if name in _LOWERCASE_KEYS else value
+    if conflicts:
+        raise BusinessKeyConflict("; ".join(conflicts))
     return keys
 
 
@@ -189,6 +215,14 @@ class RunOptions:
     dry_run: bool = False
 
 
+def _warn_too_large(rel_key: str, size: int | None, max_bytes: int) -> None:
+    limit_mb = max_bytes // (1024 * 1024)
+    if size is None:
+        logger.warning("Skipping %s: download passed S3_MAX_OBJECT_MB=%d", rel_key, limit_mb)
+    else:
+        logger.warning("Skipping %s: %.1f MB exceeds S3_MAX_OBJECT_MB=%d", rel_key, size / 1024 / 1024, limit_mb)
+
+
 def _has_chunks(collection, where: dict) -> bool:
     return bool(collection.get(where=where, limit=1, include=[]).get("ids"))
 
@@ -204,12 +238,7 @@ def process_object(obj: S3Object, *, source: S3Source, collection, options: RunO
         logger.info("Skipping %s: empty object", rel_key)
         return "skipped"
     if obj.size > options.max_bytes:
-        logger.warning(
-            "Skipping %s: %.1f MB exceeds S3_MAX_OBJECT_MB=%d",
-            rel_key,
-            obj.size / 1024 / 1024,
-            options.max_bytes // (1024 * 1024),
-        )
+        _warn_too_large(rel_key, obj.size, options.max_bytes)
         return "skipped"
 
     try:
@@ -221,8 +250,18 @@ def process_object(obj: S3Object, *, source: S3Source, collection, options: RunO
         logger.warning("Failed to read metadata of %s: %s", rel_key, exc)
         return "failed"
 
+    # The listing's size is checked above without a request; the object may
+    # have been replaced since, and the download is pinned to this one.
+    if head.size > options.max_bytes:
+        _warn_too_large(rel_key, head.size, options.max_bytes)
+        return "skipped"
+
     document_id = document_id_for(options.bucket, obj.key)
-    business_keys = resolve_business_keys(head.metadata, rel_key, options.pattern)
+    try:
+        business_keys = resolve_business_keys(head.metadata, rel_key, options.pattern)
+    except BusinessKeyConflict as exc:
+        logger.warning("Skipping %s: user metadata and key disagree (%s)", rel_key, exc)
+        return "skipped"
     if options.pattern is not None and not business_keys:
         logger.warning("%s: no user metadata and the key does not match S3_KEY_PATTERN", rel_key)
 
@@ -243,10 +282,13 @@ def process_object(obj: S3Object, *, source: S3Source, collection, options: RunO
     try:
         with tempfile.TemporaryDirectory() as tmpdir:
             dest = Path(tmpdir) / f"document.{extension}"
-            source.download(obj.key, head, dest)
+            source.download(obj.key, head, dest, max_bytes=options.max_bytes)
             pages = ingest_docsvc.extract_pages(dest)
     except S3ObjectChanged as exc:
         logger.warning("Skipping %s; it will be picked up on the next run", exc)
+        return "skipped"
+    except S3ObjectTooLarge:
+        _warn_too_large(rel_key, None, options.max_bytes)
         return "skipped"
     except Exception as exc:
         logger.warning("Failed to download/parse %s: %s", rel_key, exc)

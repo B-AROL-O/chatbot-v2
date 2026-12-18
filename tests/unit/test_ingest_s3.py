@@ -60,6 +60,8 @@ class FakeS3Source:
         self.heads: list[str] = []
         self.fail_listing = False
         self.replace_on_download: dict[str, bytes] = {}
+        self.replace_on_head: dict[str, bytes] = {}
+        self.download_caps: list[int | None] = []
 
     def put(self, key: str, data: bytes, metadata: dict | None = None, version_id: str | None = None) -> None:
         self.objects[key] = {
@@ -79,12 +81,15 @@ class FakeS3Source:
 
     def head(self, key: str) -> S3Head:
         self.heads.append(key)
+        if key in self.replace_on_head:
+            self.put(key, self.replace_on_head.pop(key))
         if key not in self.objects:
             raise S3ObjectChanged(f"{key}: no longer exists")
         obj = self.objects[key]
         return S3Head(etag=obj["etag"], version_id=obj["version_id"], size=len(obj["data"]), metadata=obj["metadata"])
 
-    def download(self, key: str, head: S3Head, dest: Path) -> Path:
+    def download(self, key: str, head: S3Head, dest: Path, *, max_bytes: int | None = None) -> Path:
+        self.download_caps.append(max_bytes)
         if key in self.replace_on_download:
             self.put(key, self.replace_on_download.pop(key))
         if self.objects[key]["etag"] != head.etag:
@@ -156,12 +161,25 @@ def test_empty_pattern_means_user_metadata_only():
     assert mod.resolve_business_keys({}, "manual/1/a.pdf", None) == {}
 
 
-def test_user_metadata_wins_over_the_path_and_values_are_normalised():
+def test_user_metadata_fills_keys_the_path_lacks_and_values_are_normalised():
     pattern = mod.compile_key_pattern("{category}/{serial}/{filename}")
     keys = mod.resolve_business_keys(
-        {"serial": " M01691 ", "language": "IT", "customer": "ACME"}, "Manual/2/a.pdf", pattern
+        {"serial": " M01691 ", "language": "IT", "customer": "ACME"}, "Manual/m01691/a.pdf", pattern
     )
     assert keys == {"serial": "m01691", "category": "manual", "customer": "acme", "language": "IT"}
+
+
+def test_metadata_agreeing_with_the_path_in_another_case_is_not_a_conflict():
+    pattern = mod.compile_key_pattern("{category}/{serial}/{filename}")
+    keys = mod.resolve_business_keys({"serial": "M111", "category": "MANUAL"}, "manual/m111/a.pdf", pattern)
+    assert keys == {"serial": "m111", "category": "manual"}
+
+
+def test_metadata_disagreeing_with_the_path_is_a_conflict():
+    # Someone who may only write to manual/m111/ must not label a file as m222's.
+    pattern = mod.compile_key_pattern("{category}/{serial}/{filename}")
+    with pytest.raises(mod.BusinessKeyConflict, match="serial: metadata 'm222', key 'm111'"):
+        mod.resolve_business_keys({"serial": "m222"}, "manual/m111/a.pdf", pattern)
 
 
 def test_key_outside_the_pattern_gets_no_business_keys():
@@ -272,6 +290,30 @@ def test_objects_over_the_size_cap_are_skipped(bucket, collection):
     bucket.put("manual/1/A.pdf", make_pdf("alpha "))
     assert _run(bucket, collection, max_bytes=10) == ["skipped"]
     assert bucket.heads == []
+
+
+def test_object_with_metadata_contradicting_its_folder_is_skipped(bucket, collection, caplog):
+    bucket.put("manual/m111/A.pdf", make_pdf("alpha "), metadata={"serial": "m222"})
+    with caplog.at_level("WARNING"):
+        assert _run(bucket, collection) == ["skipped"]
+    assert collection.count() == 0
+    assert bucket.downloads == []
+    assert "user metadata and key disagree" in caplog.text
+
+
+def test_object_grown_past_the_cap_after_listing_is_skipped_before_download(bucket, collection):
+    bucket.put("manual/1/A.pdf", make_pdf("alpha "))
+    small = len(bucket.objects["manual/1/A.pdf"]["data"])
+    bucket.replace_on_head["manual/1/A.pdf"] = b"x" * (small * 4)
+    assert _run(bucket, collection, max_bytes=small * 2) == ["skipped"]
+    assert bucket.downloads == []
+    assert collection.count() == 0
+
+
+def test_download_is_capped_at_s3_max_object_mb(bucket, collection):
+    bucket.put("manual/1/A.pdf", make_pdf("alpha "))
+    _run(bucket, collection, max_bytes=50 * 1024 * 1024)
+    assert bucket.download_caps == [50 * 1024 * 1024]
 
 
 def test_object_replaced_during_the_run_is_skipped(bucket, collection):
