@@ -173,8 +173,14 @@ Either stop that process or change the host-side port in `docker-compose.yml`:
 
 ```yaml
 ports:
-  - "8001:8000"   # use 8001 on the host instead
+  - "${CHATBOT_BIND_ADDRESS:-127.0.0.1}:8001:8000"   # use 8001 on the host instead
 ```
+
+Both ports are published on `127.0.0.1` only, so they are reachable from the
+Docker host and not from the network. To reach them from another machine, set
+`CHATBOT_BIND_ADDRESS=0.0.0.0` in `.env` — but only with `AUTH_MODE=jwt` or an
+authenticating proxy in front: in dev mode the API answers anyone with every
+document and the whole CDO database, and the Gradio UI has no login.
 
 ---
 
