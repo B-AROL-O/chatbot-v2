@@ -356,8 +356,10 @@ def _search(query, n_results, identity, category, serial, customer, language) ->
 _MAX_PAGES_PER_CALL = 4
 # A page footer: the printed page number alone on its line.
 _FOOTER_NUMBER_RE = re.compile(r"^\s*(\d{1,4})\s*$", re.MULTILINE)
-# Cache: (filename, version_id) -> {printed_page: pdf_page}
+# Cache: (document_id, version_id) -> {printed_page: pdf_page}
 _printed_maps: dict[tuple[str, str], dict[int, int]] = {}
+# Documents listed when a filename names several (read_pages' fallback).
+_MAX_CANDIDATES = 10
 
 
 def _and(*clauses: dict | None) -> dict | None:
@@ -403,12 +405,12 @@ def _group_pages(got: dict) -> dict[int, tuple[dict, str]]:
     }
 
 
-def _printed_to_pdf(filename: str, where: dict | None) -> tuple[dict[int, int], int | None]:
+def _printed_to_pdf(document_id: str, where: dict | None) -> tuple[dict[int, int], int | None]:
     """Map printed page -> PDF page for one document, plus the typical offset."""
     probe = _collection.get(where=where, limit=1, include=["metadatas"])
     if not probe["ids"]:
         return {}, None
-    key = (filename, str((probe["metadatas"][0] or {}).get("version_id")))
+    key = (document_id, str((probe["metadatas"][0] or {}).get("version_id")))
     if key not in _printed_maps:
         pages = _group_pages(_collection.get(where=where, include=["documents", "metadatas"]))
         mapping: dict[int, int] = {}
@@ -422,13 +424,42 @@ def _printed_to_pdf(filename: str, where: dict | None) -> tuple[dict[int, int], 
     return mapping, (offsets[len(offsets) // 2] if offsets else None)
 
 
+def _candidate(meta: dict) -> dict:
+    return {
+        "document_id": meta.get("document_id"),
+        "filename": meta.get("filename"),
+        "repository": meta.get("source"),
+        "category": meta.get("category"),
+        "serial": meta.get("serial"),
+        "language": meta.get("language"),
+    }
+
+
+def _documents_named(filename: str, access_where: dict | None) -> dict[str, dict]:
+    """The visible documents whose ``filename`` is ``filename``: document_id -> one chunk's metadata."""
+    got = _collection.get(where=_and(access_where, {"filename": filename}), include=["metadatas"])
+    found: dict[str, dict] = {}
+    for meta in got.get("metadatas") or []:
+        meta = meta or {}
+        found.setdefault(str(meta.get("document_id")), meta)
+    return found
+
+
 def read_pages(
-    filename: str,
-    pages: list[int],
+    filename: str | None = None,
+    pages: list[int] | None = None,
     printed: bool = False,
     identity: RequestIdentity | None = None,
+    document_id: str | None = None,
 ) -> dict:
     """Return whole pages of one document, e.g. to follow "vedere … a pagina 84".
+
+    The document is the one ``document_id`` names, as ``search_documents``
+    reports it. ``filename`` is a fallback for a call without one: it is
+    read only when it names exactly one document the caller may see;
+    otherwise nothing is read and a ``note`` lists the ``candidates``, so two
+    documents with one name (an S3 object and a DocumentService file, or one
+    manual per machine) are never merged into one answer.
 
     ``printed=True`` treats ``pages`` as the numbers printed on the paper
     (what the manual's own cross-references use), mapped to PDF pages from
@@ -443,6 +474,8 @@ def read_pages(
 
         identity = _RequestIdentity()
 
+    if pages is None:
+        return {"error": "pages is required"}
     try:
         wanted = [int(p) for p in (pages if isinstance(pages, list) else [pages])][:_MAX_PAGES_PER_CALL]
     except (TypeError, ValueError):
@@ -450,14 +483,37 @@ def read_pages(
     if not wanted:
         return {"error": "pages must not be empty"}
 
-    doc_where = _and(build_where(identity), {"filename": filename})
-    logger.debug("read_pages: %r pages=%r printed=%s", filename, wanted, printed)  # document name: DEBUG
+    access_where = build_where(identity)
+    document_id = str(document_id).strip() if document_id else ""
+    if document_id:
+        label = document_id
+    elif filename:
+        named = _documents_named(str(filename), access_where)
+        if not named:
+            return {"results": [], "note": f"No readable pages found for {filename!r}."}
+        if len(named) > 1:
+            candidates = [_candidate(meta) for meta in list(named.values())[:_MAX_CANDIDATES]]
+            return {
+                "results": [],
+                "note": (
+                    f"{len(named)} documents are named {filename!r}. Nothing was read: call "
+                    "read_pages again with the `document_id` of the one you mean."
+                ),
+                "candidates": candidates,
+            }
+        document_id = next(iter(named))
+        label = str(filename)
+    else:
+        return {"error": "document_id is required (the `document_id` of a search_documents result)"}
+
+    doc_where = _and(access_where, {"document_id": document_id})
+    logger.debug("read_pages: %r pages=%r printed=%s", label, wanted, printed)  # document name: DEBUG
 
     requested = {p: p for p in wanted}
     if printed:
-        mapping, offset = _printed_to_pdf(filename, doc_where)
+        mapping, offset = _printed_to_pdf(document_id, doc_where)
         if not mapping and offset is None:
-            return {"results": [], "note": f"No readable pages found for {filename!r}."}
+            return {"results": [], "note": f"No readable pages found for {label!r}."}
         requested = {p: mapping.get(p, p + offset if offset is not None else p) for p in wanted}
 
     got = _collection.get(
@@ -475,7 +531,7 @@ def read_pages(
             entry["printed_page"] = asked
         results.append(entry)
     if not results:
-        return {"results": [], "note": f"Pages {wanted} not found in {filename!r}."}
+        return {"results": [], "note": f"Pages {wanted} not found in {label!r}."}
     return {"results": results}
 
 
@@ -637,14 +693,26 @@ TOOL_DEFINITIONS = [
                 "cross-reference ('vedere il sottocapitolo 9.5 a pagina 37', "
                 "'tabella a pagina 8'), to see a full table when a search result "
                 "shows only part of it, or to read the page before/after a hit. "
-                "Up to 4 pages per call."
+                "Up to 4 pages per call. Name the document by its `document_id` "
+                "from search_documents: several documents can share a filename."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "document_id": {
+                        "type": "string",
+                        "description": (
+                            "The `document_id` of a document returned by search_documents. "
+                            "Always pass it when you have it."
+                        ),
+                    },
                     "filename": {
                         "type": "string",
-                        "description": "The `filename` of a document returned by search_documents.",
+                        "description": (
+                            "Fallback, used only when there is no `document_id`: the document's "
+                            "`filename`. If several documents have it, nothing is read and the "
+                            "candidates are listed; retry with the right `document_id`."
+                        ),
                     },
                     "pages": {
                         "type": "array",
@@ -660,7 +728,7 @@ TOOL_DEFINITIONS = [
                         ),
                     },
                 },
-                "required": ["filename", "pages"],
+                "required": ["pages"],
             },
         },
     },
