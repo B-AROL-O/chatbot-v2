@@ -544,6 +544,100 @@ def test_read_pages_caps_the_number_of_pages(docsvc_rag_module, monkeypatch):
     assert len(res["results"]) == docsvc_rag_module._MAX_PAGES_PER_CALL
 
 
+# Two documents with one filename (issue #63): a DocumentService manual and an
+# S3 object, for different machines, whose printed page numbers sit at
+# different offsets from the PDF pages.
+_SAME_NAME = "Manuale.pdf"
+
+
+def _same_name_chunks():
+    docsvc = {**_manual_meta("dsvc-1", 0, serial="90001", filename=_SAME_NAME), "source": "Sharepoint"}
+    s3 = {**_manual_meta("s3-abc", 0, serial="90002", filename=_SAME_NAME), "source": "S3"}
+    chunks = []
+    for pdf_page in range(1, 13):
+        # DocumentService: printed = pdf - 2. S3: printed = pdf - 4.
+        chunks.append(
+            (f"dsvc-1::v1::p{pdf_page}::c0", f"manuale 90001 pagina\n\n{pdf_page - 2}\n", {**docsvc, "page": pdf_page})
+        )
+        chunks.append(
+            (f"s3-abc::v1::p{pdf_page}::c0", f"manuale 90002 pagina\n\n{pdf_page - 4}\n", {**s3, "page": pdf_page})
+        )
+    return chunks
+
+
+def test_read_pages_by_document_id_never_mixes_in_a_same_name_document(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_same_name_chunks())
+    res = docsvc_rag_module.read_pages(document_id="s3-abc", pages=[5, 6])
+    assert [(r["document_id"], r["page"]) for r in res["results"]] == [("s3-abc", 5), ("s3-abc", 6)]
+    assert all("90002" in r["text"] for r in res["results"])
+
+
+def test_read_pages_printed_map_is_built_per_document_id(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_same_name_chunks())
+    read = docsvc_rag_module.read_pages
+    dsvc = read(document_id="dsvc-1", pages=[3], printed=True)["results"]
+    s3 = read(document_id="s3-abc", pages=[3], printed=True)["results"]
+    assert [(r["document_id"], r["page"], r["printed_page"]) for r in dsvc] == [("dsvc-1", 5, 3)]
+    assert [(r["document_id"], r["page"], r["printed_page"]) for r in s3] == [("s3-abc", 7, 3)]
+    assert {key[0] for key in docsvc_rag_module._printed_maps} == {"dsvc-1", "s3-abc"}
+
+
+def test_read_pages_by_an_ambiguous_filename_reads_nothing_and_lists_the_candidates(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_same_name_chunks())
+    res = docsvc_rag_module.read_pages(_SAME_NAME, [5])
+    assert res["results"] == []
+    assert "document_id" in res["note"]
+    assert {(c["document_id"], c["repository"], c["serial"]) for c in res["candidates"]} == {
+        ("dsvc-1", "Sharepoint", "90001"),
+        ("s3-abc", "S3", "90002"),
+    }
+
+
+def test_read_pages_by_filename_counts_only_the_documents_the_caller_may_see(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_same_name_chunks())
+    res = docsvc_rag_module.read_pages(_SAME_NAME, [5], identity=RequestIdentity(permitted_serials=["90002"]))
+    assert "candidates" not in res
+    assert [(r["document_id"], r["page"]) for r in res["results"]] == [("s3-abc", 5)]
+
+
+def test_read_pages_document_id_wins_over_filename(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_same_name_chunks())
+    res = docsvc_rag_module.read_pages(_SAME_NAME, [5], document_id="dsvc-1")
+    assert [r["document_id"] for r in res["results"]] == ["dsvc-1"]
+
+
+def test_read_pages_of_a_document_id_the_caller_may_not_see_reads_as_absent(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_same_name_chunks())
+    read = docsvc_rag_module.read_pages
+    hidden = read(document_id="dsvc-1", pages=[5], identity=RequestIdentity(permitted_serials=["90002"]))
+    assert hidden["results"] == []
+    assert "dsvc-1" in hidden["note"]
+    assert read(document_id="dsvc-1", pages=[5], printed=True, identity=RequestIdentity(permitted_serials=["90002"]))[
+        "results"
+    ] == []
+
+
+def test_read_pages_needs_a_document(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_same_name_chunks())
+    assert "document_id" in docsvc_rag_module.read_pages(pages=[5])["error"]
+    assert "pages" in docsvc_rag_module.read_pages(document_id="dsvc-1")["error"]
+
+
+def test_read_pages_takes_document_id_through_dispatch(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_same_name_chunks())
+    dispatch = docsvc_rag_module.make_dispatch(RequestIdentity(permitted_serials=["90001", "90002"]))
+    out = json.loads(dispatch("read_pages", {"document_id": "s3-abc", "pages": [5]}))
+    assert [r["document_id"] for r in out["results"]] == ["s3-abc"]
+
+
+def test_read_pages_schema_asks_for_document_id():
+    from sme_chatbot.tools.docsvc_rag import TOOL_DEFINITIONS
+
+    schema = next(t for t in TOOL_DEFINITIONS if t["function"]["name"] == "read_pages")["function"]["parameters"]
+    assert schema["required"] == ["document_id", "pages"]
+    assert "filename" in schema["properties"]
+
+
 # ---------------------------------------------------------------------------
 # Machine scoping (plan WP2a)
 # ---------------------------------------------------------------------------
