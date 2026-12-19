@@ -3,15 +3,38 @@
 Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 [GitHub Releases page](https://github.com/B-AROL-O/chatbot-v2/releases).
 
-## Unreleased
+## 2.4.0 — 2026-12-19
+
+New settings are off by default. One default changed: Docker Compose now
+publishes its ports on loopback only (see below).
 
 - `sme-ingest-s3`: indexes the PDF/DOCX/DOC files of an S3-compatible bucket
   (Cubbit DS3, MinIO, AWS S3) into the documents domain, next to
   DocumentService, under the same access rules. Machine and category keys
-  come from the objects' metadata or their folder layout; `--prune` removes
-  deleted files. Configured with `S3_*`; the Helm chart runs it with
-  `ingestion.command: ["sme-ingest-s3"]`. See
-  `docs/procedures/s3-ingestion.md`
+  come from the objects' metadata or their folder layout; an object whose
+  metadata contradicts its folder is skipped. `--prune` removes deleted
+  files. Configured with `S3_*`; use a read-only key and a verified
+  `https://` endpoint (an `http://` endpoint or `S3_VERIFY_SSL=false` logs a
+  warning). See `docs/procedures/s3-ingestion.md`
+- Helm chart 0.3.0: `ingestion.command: ["sme-ingest-s3"]` runs the S3
+  ingestor instead of `sme-ingest-docsvc`; `S3_ACCESS_KEY_ID` and
+  `S3_SECRET_ACCESS_KEY` are accepted only from the Secret
+- Changed: Docker Compose publishes the API and Gradio ports on
+  `127.0.0.1` only. With `AUTH_MODE=dev` (the `.env.example` default) the API
+  serves every document to anyone who can reach it, and Gradio has no login.
+  Set `CHATBOT_BIND_ADDRESS=0.0.0.0` to expose them again, together with
+  `AUTH_MODE=jwt` or an authenticating proxy
+- Fixed: unexpected errors no longer send raw exception text (file paths,
+  internal hostnames, the LLM endpoint's error body) to the client. The
+  client gets a fixed message with a short reference, and the full error is
+  logged under it
+- Fixed: `read_pages` selects a document by its `document_id`, so two
+  documents with the same filename (an S3 object and a DocumentService file,
+  or one manual per machine) are no longer read as one. A call with only a
+  `filename` still works when one visible document has it; when several do,
+  it reads nothing and lists them (#63)
+- Dependency updates: openai 3.68.0, fastapi 0.168.0, uvicorn 0.56.0,
+  msal 1.40.0
 
 ## 2.3.0 — 2026-12-13
 
