@@ -630,12 +630,12 @@ def test_read_pages_takes_document_id_through_dispatch(docsvc_rag_module, monkey
     assert [r["document_id"] for r in out["results"]] == ["s3-abc"]
 
 
-def test_read_pages_schema_asks_for_document_id():
+def test_read_pages_schema_offers_document_id_with_filename_as_fallback():
     from sme_chatbot.tools.docsvc_rag import TOOL_DEFINITIONS
 
     schema = next(t for t in TOOL_DEFINITIONS if t["function"]["name"] == "read_pages")["function"]["parameters"]
-    assert schema["required"] == ["document_id", "pages"]
-    assert "filename" in schema["properties"]
+    assert schema["required"] == ["pages"]
+    assert {"document_id", "filename"} <= schema["properties"].keys()
 
 
 # ---------------------------------------------------------------------------

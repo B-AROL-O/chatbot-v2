@@ -701,12 +701,15 @@ TOOL_DEFINITIONS = [
                 "properties": {
                     "document_id": {
                         "type": "string",
-                        "description": "The `document_id` of a document returned by search_documents.",
+                        "description": (
+                            "The `document_id` of a document returned by search_documents. "
+                            "Always pass it when you have it."
+                        ),
                     },
                     "filename": {
                         "type": "string",
                         "description": (
-                            "Fallback, used only when `document_id` is missing: the document's "
+                            "Fallback, used only when there is no `document_id`: the document's "
                             "`filename`. If several documents have it, nothing is read and the "
                             "candidates are listed; retry with the right `document_id`."
                         ),
@@ -725,7 +728,7 @@ TOOL_DEFINITIONS = [
                         ),
                     },
                 },
-                "required": ["document_id", "pages"],
+                "required": ["pages"],
             },
         },
     },
