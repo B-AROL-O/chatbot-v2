@@ -53,6 +53,10 @@ def resolve_auth(share: bool, username: str | None, password: str | None) -> tup
     without a login. A share link is open to the whole internet and this frontend relays every
     question to the backend, so the backend's own ``AUTH_MODE`` would not protect it.
     Blank values count as unset.
+
+    The login is a basic gate, not a login per user: one username and password shared by
+    everyone, with no rate limit or lockout, and every user reaches the backend as the same
+    ``GRADIO_USER_ID``. Without TLS in front it travels in clear.
     """
     username = (username or "").strip()
     has_password = bool((password or "").strip())

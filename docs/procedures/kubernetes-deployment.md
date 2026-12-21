@@ -14,6 +14,7 @@ the release given by the chart's `appVersion`:
 | PersistentVolumeClaim `<release>-chatbotv2-data` | `/app/data`: the SQLite database and the Chroma stores |
 | ConfigMap `<release>-chatbotv2-config` | the backend's settings |
 | Secret `<release>-chatbotv2-secrets` | the backend's secret settings, unless you bring your own |
+| Secret `<release>-chatbotv2-gradio-auth` | the frontend's login password (`gradio.auth.password`), read by the frontend only; only when set |
 | CronJob `<release>-chatbotv2-ingest` | DocumentService ingestion, run on demand (optional) |
 | Ingress `<release>-chatbotv2` | optional |
 
@@ -65,10 +66,14 @@ values. [`values.yaml`](../../charts/chatbotv2/values.yaml) documents each key.
 | any other backend setting (`AUTH_MODE`, `RETRIEVAL_WARMUP`, `DOCSVC_*`, `LANGFUSE_*`, `OTEL_*`, ...) | `config`, e.g. `config: {AUTH_MODE: jwt}` |
 | `DOCUMENTS_SYSTEM_PROMPT_FILE` | `documentsDomain.systemPrompt`: the prompt text itself, mounted as a file |
 | `GRADIO_TITLE`, `GRADIO_USER_ID` | `gradio.title`, `gradio.userId` |
+| `GRADIO_AUTH_USERNAME`, `GRADIO_AUTH_PASSWORD` | `gradio.auth.username`, and `gradio.auth.password` or a Secret you manage named by `gradio.auth.existingSecret` (key `GRADIO_AUTH_PASSWORD`). See [Exposing the services](#exposing-the-services) |
 
 The chart keeps secrets in their place. It refuses a secret setting under
 `config`. The Gradio frontend gets only the backend URL and its own settings,
-never the backend's settings or secrets, and never `CHATBOT_SHARE=true`. The
+never the backend's settings or secrets, and never `CHATBOT_SHARE=true`. Its
+one secret, the `gradio.auth` password, sits in a Secret of its own that the
+backend never reads; the chart refuses it under `config`, `gradio.config` and
+`secrets`. The
 exceptions are `ENABLED_DOMAINS` and `DOCUMENTS_DOMAIN_KEY`: when `config`
 sets them, the frontend gets them too, so the domain list it falls back to
 while `/health` can't be reached matches what the backend serves. Set
@@ -229,14 +234,21 @@ ingress:
         - chatbot.example.com
 ```
 
-**The Gradio frontend has no login.** It only works in `dev` mode (see
+**The Gradio frontend has no login unless you set `gradio.auth`.** It only
+works in `dev` mode (see
 [Authentication and the Gradio frontend](#authentication-and-the-gradio-frontend)),
-so whoever reaches it can query every document. Keep its host internal, or put
-authentication in front of it at the ingress: for example
+so whoever reaches it can query every document. `gradio.auth` adds a login
+page, but it is a basic gate, not a login per user: one username and password
+shared by everyone, with no lockout after failed tries, and every user reaches
+the backend as the same `gradio.userId`. With it, use a long random password
+and TLS on the ingress. For real per-user access, keep the host internal, or
+put authentication in front of it at the ingress: for example
 [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/), or the
 ingress-nginx `nginx.ingress.kubernetes.io/auth-url` and `auth-signin`
 annotations. A `gradio.service.type` of `NodePort` or `LoadBalancer` goes
-around the ingress and its authentication. The install notes warn about both.
+around the ingress and its authentication. The install notes warn about an
+ingress that routes to a frontend without a login, and about such a Service
+type.
 
 **The API needs `AUTH_MODE=jwt` to be exposed.** In `dev` mode it trusts every
 caller, so the chart refuses an ingress path to `api`, and any
