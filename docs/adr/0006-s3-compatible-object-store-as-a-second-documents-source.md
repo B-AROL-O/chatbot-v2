@@ -54,6 +54,8 @@ access keys come from, and what happens when an object is deleted.
   write access to the bucket decides who can see each document. A file
   with no `serial` is visible to every user who is not restricted to
   particular machines.
-- `read_pages` still selects by `filename`, so a DocumentService document and
-  an S3 document with the same name could be read as one.
+- `read_pages` used to select by `filename`, so a DocumentService document
+  and an S3 document with the same name could be read as one. Since #63 it
+  selects by `document_id`; a call that gives only a `filename` reads
+  nothing when several visible documents have it.
 - One more dependency (`boto3`/`botocore`) in the image.

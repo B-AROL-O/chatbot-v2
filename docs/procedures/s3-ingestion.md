@@ -198,10 +198,12 @@ other prefixes. Some cases are refused:
 
 ## Things to know
 
-- **Same filename in DocumentService and S3:** `read_pages` selects a document
-  by `filename`, so two documents with the same name, one from each source,
-  could be read as one. S3 filenames include their folders, which makes this
-  rare.
+- **Same filename in DocumentService and S3:** citations show the filename,
+  so two documents with the same name, one from each source, look alike in an
+  answer. `read_pages` still reads the right one: it selects by
+  `document_id`, and a call that gives only an ambiguous filename reads
+  nothing and lists the candidates. S3 filenames include their folders, which
+  makes this rare.
 - **Scheduling:** the Helm chart runs ingestion on demand only. See
   [Kubernetes](kubernetes-deployment.md#ingesting-documents) for running
   `sme-ingest-s3` there.
