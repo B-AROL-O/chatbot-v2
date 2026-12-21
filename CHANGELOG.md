@@ -12,6 +12,11 @@ Release notes for `chatbotv2/v*` releases. Each release is also listed on the
   deleted files. Configured with `S3_*`; the Helm chart runs it with
   `ingestion.command: ["sme-ingest-s3"]`. See
   `docs/procedures/s3-ingestion.md`
+- Fixed: `read_pages` selects a document by its `document_id`, so two
+  documents with the same filename (an S3 object and a DocumentService file,
+  or one manual per machine) are no longer read as one. A call with only a
+  `filename` still works when one visible document has it; when several do,
+  it reads nothing and lists them (#63)
 
 ## 2.3.0 — 2026-12-13
 
