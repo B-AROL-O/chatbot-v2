@@ -14,11 +14,16 @@ Through the ingress:
 {{- end }}
 {{- $toGradio := false }}
 {{- range .Values.ingress.hosts }}{{ range .paths }}{{ if eq .backend "gradio" }}{{ $toGradio = true }}{{ end }}{{ end }}{{ end }}
-{{- if $toGradio }}
+{{- if and $toGradio (not .Values.gradio.auth.username) }}
 
 WARNING: the ingress routes to the Gradio frontend, which has no login: anyone
-who reaches it can query every document. Keep the host internal, or put
-authentication in front of it at the ingress (see the deployment guide).
+who reaches it can query every document. Set gradio.auth, keep the host
+internal, or put authentication in front of it at the ingress (see the
+deployment guide).
+{{- else if $toGradio }}
+
+NOTE: the Gradio frontend's login (gradio.auth) is one password shared by
+every user, with no lockout. Serve it over TLS and use a long random password.
 {{- end }}
 {{- else }}
 {{- if .Values.gradio.enabled }}

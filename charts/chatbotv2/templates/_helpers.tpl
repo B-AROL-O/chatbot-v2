@@ -54,6 +54,12 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- .Values.existingSecret | default (printf "%s-secrets" (include "chatbotv2.fullname" .)) }}
 {{- end }}
 
+{{/* Name of the Secret holding the frontend's login password: the operator's, or the chart's.
+     Only the Gradio container reads it, never the backend. */}}
+{{- define "chatbotv2.gradioAuthSecretName" -}}
+{{- .Values.gradio.auth.existingSecret | default (printf "%s-gradio-auth" (include "chatbotv2.fullname" .)) }}
+{{- end }}
+
 {{/* True when there is a Secret to mount at all. */}}
 {{- define "chatbotv2.hasSecret" -}}
 {{- if or .Values.existingSecret .Values.secrets }}true{{ end }}
@@ -102,6 +108,22 @@ Included once, from the ConfigMap template.
 {{- end }}
 {{- if has $key (list "CHATBOT_API_URL" "CHATBOT_SHARE" "GRADIO_SERVER_NAME" "GRADIO_SERVER_PORT") }}
 {{- fail (printf "gradio.config.%s is set by the chart" $key) }}
+{{- end }}
+{{- end }}
+{{- range $key := list "GRADIO_AUTH_USERNAME" "GRADIO_AUTH_PASSWORD" }}
+{{- if or (hasKey $.Values.config $key) (hasKey $.Values.gradio.config $key) (hasKey $.Values.secrets $key) }}
+{{- fail (printf "%s: set the frontend's login with gradio.auth, which keeps the password in a Secret only the frontend reads" $key) }}
+{{- end }}
+{{- end }}
+{{- with .Values.gradio.auth }}
+{{- if and .password .existingSecret }}
+{{- fail "set either gradio.auth.password or gradio.auth.existingSecret, not both" }}
+{{- end }}
+{{- if and .username (not (or .password .existingSecret)) }}
+{{- fail "gradio.auth.username needs a password: set gradio.auth.password, or gradio.auth.existingSecret naming a Secret with the key GRADIO_AUTH_PASSWORD" }}
+{{- end }}
+{{- if and (not .username) (or .password .existingSecret) }}
+{{- fail "gradio.auth.password / gradio.auth.existingSecret need gradio.auth.username" }}
 {{- end }}
 {{- end }}
 {{- if and .Values.documentsDomain.systemPrompt (hasKey .Values.config "DOCUMENTS_SYSTEM_PROMPT_FILE") }}

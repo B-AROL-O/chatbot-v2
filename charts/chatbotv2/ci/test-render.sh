@@ -2,7 +2,7 @@
 # Render-time checks of the chatbotv2 chart: what kubeconform cannot see.
 # Invalid values must fail the render with a message naming the value to fix,
 # and the rendered objects must keep the chart's promises (secrets only in
-# Secrets, no secrets in the frontend, the update strategy the volume needs).
+# Secrets, no backend secrets in the frontend, the update strategy the volume needs).
 #
 # Usage: charts/chatbotv2/ci/test-render.sh   (needs helm on PATH)
 set -euo pipefail
@@ -58,6 +58,16 @@ expect_error "secret in gradio.config" "gradio.config.HF_TOKEN is a secret" \
   -f "$MIN" --set gradio.config.HF_TOKEN=t
 expect_error "CHATBOT_SHARE in gradio.config" "gradio.config.CHATBOT_SHARE is set by the chart" \
   -f "$MIN" --set gradio.config.CHATBOT_SHARE=true
+expect_error "login in gradio.config" "GRADIO_AUTH_PASSWORD: set the frontend's login with gradio.auth" \
+  -f "$MIN" --set gradio.config.GRADIO_AUTH_PASSWORD=p
+expect_error "login password in the backend's secrets" "GRADIO_AUTH_PASSWORD: set the frontend's login with gradio.auth" \
+  -f "$MIN" --set secrets.GRADIO_AUTH_PASSWORD=p
+expect_error "login username without a password" "gradio.auth.username needs a password" \
+  -f "$MIN" --set gradio.auth.username=u
+expect_error "login password without a username" "need gradio.auth.username" \
+  -f "$MIN" --set gradio.auth.password=p
+expect_error "login password twice" "gradio.auth.password or gradio.auth.existingSecret, not both" \
+  -f "$MIN" --set gradio.auth.username=u --set gradio.auth.password=p --set gradio.auth.existingSecret=s
 expect_error "prompt twice" "documentsDomain.systemPrompt or config.DOCUMENTS_SYSTEM_PROMPT_FILE" \
   -f "$MIN" --set documentsDomain.systemPrompt=p --set config.DOCUMENTS_SYSTEM_PROMPT_FILE=/p
 expect_error "2 replicas on ReadWriteOnce" "needs persistence.accessModes to include ReadWriteMany" \
@@ -147,6 +157,32 @@ echo "== existingSecret"
 out="$(render -f "$MIN" --set existingSecret=my-secrets)"
 expect_no_match "no Secret rendered" "^kind: Secret$" "$out"
 expect_match "backend reads the named Secret" "name: my-secrets" "$out"
+
+echo "== gradio login"
+health="$(helm template t "$CHART" -f "$MIN" --show-only templates/gradio-deployment.yaml)"
+expect_no_match "probes skip /config, which answers 401 with a login" "path: /config" "$health"
+expect_match "probes check /" "path: /$" "$health"
+expect_no_match "helm test skips /config" '"/config"' \
+  "$(helm template t "$CHART" -f "$MIN" --show-only templates/tests/test-health.yaml)"
+out="$(render -f "$MIN" --set gradio.auth.username=u --set gradio.auth.password=pw-test)"
+gradio="$(helm template t "$CHART" -f "$MIN" --set gradio.auth.username=u --set gradio.auth.password=pw-test \
+  --show-only templates/gradio-deployment.yaml)"
+api="$(helm template t "$CHART" -f "$MIN" --set gradio.auth.username=u --set gradio.auth.password=pw-test \
+  --show-only templates/api-deployment.yaml)"
+expect_match "password in the frontend's own Secret" "name: t-chatbotv2-gradio-auth" "$out"
+expect_match "frontend reads the password from the Secret" \
+  'name: GRADIO_AUTH_PASSWORD[[:space:]]+valueFrom:[[:space:]]+secretKeyRef:[[:space:]]+name: t-chatbotv2-gradio-auth' \
+  "$(tr '\n' ' ' <<<"$gradio")"
+expect_no_match "password never a plain env value" "pw-test" "$gradio"
+expect_match "frontend restarts when the password changes" "checksum/gradio-auth:" "$gradio"
+expect_no_match "backend never gets the frontend's password" "gradio-auth|GRADIO_AUTH" "$api"
+out="$(render -f "$MIN" --set gradio.auth.username=u --set gradio.auth.existingSecret=my-login)"
+expect_no_match "no chart Secret with existingSecret" "^kind: Secret$" "$out"
+expect_match "frontend reads the named Secret" "name: my-login" "$out"
+notes="$(helm install t "$CHART" --dry-run=client -f "$FULL" --set gradio.auth.username=u \
+  --set gradio.auth.password=p 2>&1)"
+expect_no_match "no 'no login' warning with a login" "has no login" "$notes"
+expect_match "notes say the login is a shared gate" "shared by" "$notes"
 
 echo "== persistence disabled"
 out="$(render -f "$MIN" --set persistence.enabled=false)"
