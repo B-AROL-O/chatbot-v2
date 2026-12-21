@@ -71,7 +71,10 @@ Runtime — answering a chat message
   frontends/gradio_app.py / sme-chatbot-eval   (HTTP/SSE clients only; same contract
                                                 the future .NET portal proxy will consume)
       → api/main.py  GET /health (open) · GET /config · POST /chat/message (SSE)
-          → api/auth.py  AUTH_MODE=dev | jwt (Entra ID JWKS) → RequestIdentity
+          → api/auth.py  AUTH_MODE=dev | jwt (Entra ID JWKS; fails closed;
+                         JWT_REQUIRED_ROLE) → RequestIdentity
+              narrowed by the request's scope.machines (REQUIRE_SCOPE)
+          → core/domains.py  ENABLED_DOMAINS; DOCUMENTS_DOMAIN_* (key, title, prompt)
           → core/chat.py: stream_chat()  ⇄  LLM endpoint (OpenAI-compatible, LLM_BASE_URL)
                                             [traced to Langfuse when LANGFUSE_ENABLED]
           → telemetry/ (OTEL_METRICS_ENABLED / OTEL_LOGS_ENABLED, off by default)
@@ -83,7 +86,9 @@ Runtime — answering a chat message
                              ├── tools/cdo_rag.py     search_docs                 → cdo_docs
               sample_manuals ├── tools/manuals_rag.py search_manuals              → manuals
               documents      └── tools/docsvc_rag.py  search_documents, read_pages → docsvc
-                                   ├── access_filter.py  identity + matricola → Chroma `where`
+                                   │                     (read_pages by document_id;
+                                   │                      docsvc holds DocumentService + S3)
+                                   ├── access_filter.py  identity + scope + matricola → Chroma `where`
                                    └── lexical_index.py  BM25 candidates, re-fetched from
                                                          Chroma under the same `where`
 ```

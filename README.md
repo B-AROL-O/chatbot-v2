@@ -30,13 +30,15 @@ flowchart TD
 
     subgraph Backend["src/sme_chatbot — FastAPI backend (:8000)"]
         API["api/main.py<br/>GET /health · GET /config<br/>POST /chat/message (SSE)"]
-        Auth["api/auth.py<br/>AUTH_MODE = dev | jwt<br/>→ RequestIdentity"]
+        Auth["api/auth.py<br/>AUTH_MODE = dev | jwt (fails closed)<br/>JWT_REQUIRED_ROLE<br/>→ RequestIdentity"]
+        Scope["scope.machines → permitted serials<br/>(REQUIRE_SCOPE)"]
+        Domains["core/domains.py<br/>ENABLED_DOMAINS<br/>DOCUMENTS_DOMAIN_* (key, title, prompt)"]
         Loop["core/chat.py: stream_chat()<br/>streaming tool-call loop"]
         SQL["tools/cdo_sql.py<br/>query_cdo_db (read-only)"]
         CdoRag["tools/cdo_rag.py<br/>search_docs"]
         ManualsRag["tools/manuals_rag.py<br/>search_manuals"]
-        DocsvcRag["tools/docsvc_rag.py<br/>search_documents · read_pages<br/>(dense + BM25, RRF-fused)"]
-        Filter["tools/access_filter.py<br/>identity + serial → Chroma where"]
+        DocsvcRag["tools/docsvc_rag.py<br/>search_documents<br/>(dense + BM25, RRF-fused)<br/>read_pages (by document_id)"]
+        Filter["tools/access_filter.py<br/>identity + scope + matricola<br/>→ Chroma where"]
         Lexical["tools/lexical_index.py<br/>BM25 candidates<br/>(RETRIEVAL_MODE=hybrid)"]
         Telemetry["telemetry/<br/>metrics recorder + log handler<br/>(OTEL_*_ENABLED)"]
     end
@@ -52,7 +54,7 @@ flowchart TD
         CdoDb[("cdo.db<br/>SQLite")]
         CdoChroma[("chroma_cdo_db/<br/>cdo_docs")]
         ManualsChroma[("chroma_manuals_db/<br/>manuals")]
-        DocsvcChroma[("chroma_docsvc_db/<br/>docsvc")]
+        DocsvcChroma[("chroma_docsvc_db/<br/>docsvc<br/>(DocumentService + S3)")]
         LexDb[("chroma_docsvc_db/<br/>lexical_fts.sqlite3")]
     end
 
@@ -60,7 +62,10 @@ flowchart TD
     EvalCli -->|"POST /chat/message"| API
     API --> Auth
     Auth -.-> Entra
-    API -->|"domain + identity"| Loop
+    Auth --> Scope
+    API -->|"domain"| Domains
+    Domains -->|"system prompt + tools"| Loop
+    Scope -->|"identity"| Loop
     Loop <-->|"completions + tool calls"| LLM
     Loop -.-> Langfuse
     API -.->|"per request"| Telemetry
@@ -70,7 +75,7 @@ flowchart TD
     Loop -->|"sample_cdo"| SQL
     Loop -->|"sample_cdo"| CdoRag
     Loop -->|"sample_manuals"| ManualsRag
-    Loop -->|"documents"| DocsvcRag
+    Loop -->|"documents<br/>(DOCUMENTS_DOMAIN_KEY)"| DocsvcRag
 
     SQL --> CdoDb
     CdoRag --> CdoChroma
@@ -89,9 +94,18 @@ flowchart TD
 - The request's `domain` picks the system prompt and toolset
   (`core/domains.py`); the LLM decides which of those tools to call, and the
   loop executes them and feeds the results back until the LLM answers.
-- In the `documents` domain the caller's identity, plus the machine serial
-  the conversation names (if exactly one), is turned into a Chroma `where`
-  filter the LLM never sees. Keyword (BM25) hits are only candidate
+  `ENABLED_DOMAINS` limits which domains are served, and
+  `DOCUMENTS_DOMAIN_KEY`, `DOCUMENTS_DOMAIN_TITLE` and
+  `DOCUMENTS_SYSTEM_PROMPT_FILE` rename the documents domain and replace its
+  prompt.
+- Auth fails closed: an unknown `AUTH_MODE`, or `jwt` mode without
+  `JWT_AUDIENCE` and a GUID `JWT_TENANT_ID`, stops the API at startup. In
+  `jwt` mode, `JWT_REQUIRED_ROLE` serves only tokens carrying that app role.
+- In the `documents` domain the caller's identity, narrowed by the request's
+  `scope.machines` (required when `REQUIRE_SCOPE` is on), plus the machine
+  serial the conversation names (if exactly one), is turned into a Chroma
+  `where` filter the LLM never sees. `read_pages` reads one document, chosen
+  by its `document_id`. Keyword (BM25) hits are only candidate
   ids: they are re-fetched from Chroma under that same filter, so the
   lexical index is never the access gate.
 - With `OTEL_METRICS_ENABLED` / `OTEL_LOGS_ENABLED` the backend pushes
