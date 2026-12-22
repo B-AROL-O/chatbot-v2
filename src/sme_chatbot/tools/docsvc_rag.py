@@ -278,6 +278,110 @@ def _result_entry(text: str, meta: dict, distance: float | None) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# Customer names: the stored value is whatever the source wrote, so one
+# customer can sit under several spellings ("harbor springs llc" and
+# "harbor springs, llc" in a service-report store), and the model asks with yet
+# another ("Harbor Springs"). Names are compared in canonical form.
+# ---------------------------------------------------------------------------
+
+# Legal-form words dropped from the end of a name. Dots are removed first, so
+# "S.p.A." is "spa" and "Inc." is "inc"; single letters left over from a
+# spaced form ("S. L.") are dropped too.
+_CUSTOMER_SUFFIXES = frozenset(
+    {
+        "ab", "ag", "as", "bv", "co", "company", "corp", "corporation", "cv", "gmbh", "inc",
+        "incorporated", "kg", "limited", "llc", "ltd", "ltda", "nv", "oy", "plc", "pty", "sa",
+        "sarl", "sas", "sl", "spa", "sro", "srl",
+    }
+)
+# A request shorter than this ("a", "co") would match too much: not resolved.
+_MIN_CUSTOMER_CHARS = 3
+# Distinct stored names are read once and reused for this long, so a store
+# re-synced under a running backend is picked up without a restart.
+_CUSTOMER_CACHE_SECONDS = 600
+_customer_cache: tuple[float, object, list[tuple[str, str]]] | None = None
+_customer_lock = threading.Lock()
+
+
+def canonical_customer(name: str) -> str:
+    """``name`` lowercased, without punctuation or trailing legal-form words.
+
+    "Harbor Springs, LLC" and "harbor springs llc" both give "harbor
+    bottling"; "Vinagres de Prueba, S. L." gives "vinagres de prueba". The first
+    word is always kept, so a name is never reduced to nothing.
+    """
+    text = re.sub(r"[^\w\s]", " ", name.lower().replace(".", ""))
+    words = text.replace("_", " ").split()
+    while len(words) > 1 and (words[-1] in _CUSTOMER_SUFFIXES or len(words[-1]) == 1):
+        words.pop()
+    return " ".join(words)
+
+
+def _known_customers() -> list[tuple[str, str]]:
+    """``(stored name, canonical name)`` for every distinct stored ``customer``."""
+    global _customer_cache
+    now = time.monotonic()
+    cached = _customer_cache
+    if cached is not None and cached[1] is _collection and now - cached[0] < _CUSTOMER_CACHE_SECONDS:
+        return cached[2]
+    with _customer_lock:
+        cached = _customer_cache
+        if cached is not None and cached[1] is _collection and now - cached[0] < _CUSTOMER_CACHE_SECONDS:
+            return cached[2]
+        names: set[str] = set()
+        offset, page = 0, 5000
+        while True:
+            got = _collection.get(include=["metadatas"], limit=page, offset=offset)
+            for meta in got["metadatas"]:
+                value = (meta or {}).get("customer")
+                if isinstance(value, str) and value:
+                    names.add(value)
+            if len(got["ids"]) < page:
+                break
+            offset += page
+        known = sorted((n, canonical_customer(n)) for n in names)
+        _customer_cache = (now, _collection, known)
+        return known
+
+
+def _word_prefix(shorter: list[str], longer: list[str]) -> bool:
+    return len(shorter) <= len(longer) and longer[: len(shorter)] == shorter
+
+
+def resolve_customer(customer: str) -> list[str]:
+    """The stored ``customer`` values that name the customer asked about.
+
+    Names are compared in canonical form (``canonical_customer``). Stored
+    names equal to the request win; failing that, names that start with the
+    request's words ("Harbor" → "harbor springs llc") or that the
+    request's words start with ("Harbor Springs Eastfield" → "harbor springs
+    llc"). Returns ``[]`` when nothing matches, the request is too short, or
+    the store can't be read: the caller then filters on the raw name.
+
+    Every stored name is considered, whatever the caller may see: the result
+    only chooses filter values, and ``build_where`` still applies the
+    identity's restrictions, so no document outside them is returned.
+    """
+    wanted = canonical_customer(customer)
+    if len(wanted) < _MIN_CUSTOMER_CHARS or _ensure_loaded() is not None:
+        return []
+    try:
+        known = _known_customers()
+    except Exception:  # broad on purpose: resolution is best-effort, never fatal
+        logger.exception("customer lookup failed")
+        return []
+    exact = [stored for stored, canon in known if canon == wanted]
+    if exact:
+        return exact
+    words = wanted.split()
+    return [
+        stored
+        for stored, canon in known
+        if _word_prefix(words, canon.split()) or _word_prefix(canon.split(), words)
+    ]
+
+
 def search_documents(
     query: str,
     n_results: int = 8,
@@ -314,13 +418,14 @@ def search_documents(
     retry without this filter if it yields zero results, since not every
     document has a translation in the asked language.
 
-    ``customer`` is an exact match on the stored name, which the model rarely
-    guesses: a service-report store keeps both "harbor springs llc" and "harbor
-    bottling, llc", and neither equals "harbor springs". A customer filter
-    that leaves nothing is retried without it (keeping every other filter
-    and the identity's restrictions), and the result then carries a ``note``
-    saying the results are not filtered by customer, so the model checks
-    each result's ``customer`` before attributing it.
+    ``customer`` is resolved to the stored names it matches, ignoring case,
+    punctuation and legal-form suffixes, with short forms allowed
+    (``resolve_customer``): "Harbor Springs" finds both "harbor springs
+    llc" and "harbor springs, llc". A customer filter that still leaves
+    nothing is retried without it (keeping every other filter and the
+    identity's restrictions), and the result then carries a ``note`` saying
+    the results are not filtered by customer, so the model checks each
+    result's ``customer`` before attributing it.
 
     Without a lexical index (not built, or ``RETRIEVAL_MODE=dense``) this is
     the original dense-only search.
@@ -335,13 +440,20 @@ def search_documents(
         identity = _RequestIdentity()
 
     n_results = max(1, min(int(n_results), 20))
-    hits = _search(query, n_results, identity, category, serial, customer, language)
+    customer_filter: str | list[str] | None = customer
+    if customer is not None:
+        resolved = resolve_customer(customer)
+        if resolved:
+            customer_filter = resolved
+            # DEBUG: a customer name is a tool argument, like the query text.
+            logger.debug("search_documents: customer %r resolved to %s", customer, resolved)
+    hits = _search(query, n_results, identity, category, serial, customer_filter, language)
     if not hits and language is not None:
         # The language filter is an exact match on a value stored verbatim, and bilingual
         # manuals carry a combined code ("it-ro"): a narrowing that leaves nothing is retried
         # without it, so the model is not told the documents are silent.
         logger.info("search_documents: no results with language=%r; retrying without it", language)
-        hits = _search(query, n_results, identity, category, serial, customer, None)
+        hits = _search(query, n_results, identity, category, serial, customer_filter, None)
     customer_dropped = False
     if not hits and customer is not None:
         # The stored name rarely equals the one the model guessed ("harbor springs" vs
