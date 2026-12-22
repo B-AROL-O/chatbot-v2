@@ -273,6 +273,7 @@ def _result_entry(text: str, meta: dict, distance: float | None) -> dict:
         "category": meta.get("category"),
         "page": meta.get("page"),
         "language": meta.get("language"),
+        "customer": meta.get("customer"),
         "distance": distance,
     }
 
@@ -295,9 +296,10 @@ def search_documents(
     Chroma with it, so neither path can widen access.
 
     Returns {"results": [{"text", "document_id", "version_id", "filename",
-    "repository", "category", "page", "language", "distance"}, ...]}.
-    ``distance`` is the dense distance, or ``None`` for a chunk only the
-    lexical retriever found.
+    "repository", "category", "page", "language", "customer", "distance"},
+    ...]}. ``distance`` is the dense distance, or ``None`` for a chunk only
+    the lexical retriever found. ``customer`` is the stored customer name, or
+    ``None`` for a corpus without one.
 
     ``filename`` is the document's name; ``repository`` is the origin network
     share the document was synced from (the two were previously
@@ -311,6 +313,14 @@ def search_documents(
     manual. Callers (``core/domains.py``'s system prompt) are expected to
     retry without this filter if it yields zero results, since not every
     document has a translation in the asked language.
+
+    ``customer`` is an exact match on the stored name, which the model rarely
+    guesses: a service-report store keeps both "harbor springs llc" and "harbor
+    bottling, llc", and neither equals "harbor springs". A customer filter
+    that leaves nothing is retried without it (keeping every other filter
+    and the identity's restrictions), and the result then carries a ``note``
+    saying the results are not filtered by customer, so the model checks
+    each result's ``customer`` before attributing it.
 
     Without a lexical index (not built, or ``RETRIEVAL_MODE=dense``) this is
     the original dense-only search.
@@ -332,7 +342,24 @@ def search_documents(
         # without it, so the model is not told the documents are silent.
         logger.info("search_documents: no results with language=%r; retrying without it", language)
         hits = _search(query, n_results, identity, category, serial, customer, None)
-    return {"results": [_result_entry(text, meta, dist) for _, text, meta, dist in hits]}
+    customer_dropped = False
+    if not hits and customer is not None:
+        # The stored name rarely equals the one the model guessed ("harbor springs" vs
+        # "harbor springs llc"). Only the customer narrowing is dropped: identity
+        # restrictions stay in build_where, so this never widens access.
+        logger.info("search_documents: no results with customer=%r; retrying without it", customer)
+        hits = _search(query, n_results, identity, category, serial, None, language)
+        if not hits and language is not None:
+            hits = _search(query, n_results, identity, category, serial, None, None)
+        customer_dropped = bool(hits)
+    result = {"results": [_result_entry(text, meta, dist) for _, text, meta, dist in hits]}
+    if customer_dropped:
+        result["note"] = (
+            f"No document has the stored customer name {customer!r}, so these results are NOT "
+            "filtered by customer. Check each result's `customer` and use only those that "
+            "match the customer asked about; if none does, say so."
+        )
+    return result
 
 
 def _search(query, n_results, identity, category, serial, customer, language) -> list:
@@ -667,7 +694,12 @@ TOOL_DEFINITIONS = [
                     },
                     "customer": {
                         "type": "string",
-                        "description": "Optional customer name filter.",
+                        "description": (
+                            "Optional customer name filter, matched exactly against the "
+                            "stored name. If no document matches, the search is repeated "
+                            "without it and the result has a `note`: then check each "
+                            "result's `customer` before attributing it."
+                        ),
                     },
                     "language": {
                         "type": "string",

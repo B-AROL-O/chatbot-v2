@@ -337,6 +337,82 @@ def test_the_fallback_never_widens_access(docsvc_rag_module, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# customer filter: an exact match on the stored name, retried without it
+# when it leaves nothing ("harbor springs" vs "harbor springs llc").
+# ---------------------------------------------------------------------------
+
+
+def _customer_chunk(doc, customer, serial="62935", language="en", text="spindle rebuild, rust on four chucks"):
+    meta = {"document_id": doc, "version_id": "v1", "version_number": 1, "source": "Sharepoint", "category": "tsr",
+            "filename": f"{doc}.pdf", "page": 1, "chunk": 0, "serial": serial, "language": language,
+            "customer": customer}
+    return (f"{doc}::v1::p1::c0", text, meta)
+
+
+_HARBOR = [_customer_chunk("wo-llc", "harbor springs llc"), _customer_chunk("wo-comma", "harbor springs, llc")]
+
+
+def test_an_exact_customer_match_is_not_widened(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_HARBOR)
+
+    res = docsvc_rag_module.search_documents("spindle rebuild", n_results=10, customer="Harbor Springs LLC")
+
+    assert {r["document_id"] for r in res["results"]} == {"wo-llc"}
+    assert res["results"][0]["customer"] == "harbor springs llc"
+    assert "note" not in res
+
+
+def test_a_customer_filter_that_leaves_nothing_is_retried_without_it(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_HARBOR)
+
+    res = docsvc_rag_module.search_documents("spindle rebuild", n_results=10, customer="Harbor Springs")
+
+    assert {r["document_id"] for r in res["results"]} == {"wo-llc", "wo-comma"}
+    assert {r["customer"] for r in res["results"]} == {"harbor springs llc", "harbor springs, llc"}
+    # The model is told the results are not filtered, so it checks each one's customer
+    assert "NOT filtered by customer" in res["note"]
+    assert "'Harbor Springs'" in res["note"]
+
+
+def test_the_customer_fallback_keeps_the_other_filters(docsvc_rag_module, monkeypatch):
+    chunks = [_customer_chunk("wo-62935", "harbor springs llc", serial="62935"),
+              _customer_chunk("wo-40211", "harbor springs llc", serial="40211")]
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=chunks)
+
+    res = docsvc_rag_module.search_documents("spindle rebuild", n_results=10, customer="Harbor", serial="40211")
+
+    assert {r["document_id"] for r in res["results"]} == {"wo-40211"}
+    assert "note" in res
+
+
+def test_customer_and_language_filters_that_leave_nothing_are_both_dropped(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=[_customer_chunk("wo-it", "harbor springs llc", language="it")])
+
+    res = docsvc_rag_module.search_documents("spindle rebuild", n_results=10, customer="Harbor", language="en")
+
+    assert {r["document_id"] for r in res["results"]} == {"wo-it"}
+    assert "note" in res
+
+
+def test_the_customer_fallback_never_widens_access(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_HARBOR)
+    identity = RequestIdentity(permitted_document_ids=["wo-comma"])
+
+    res = docsvc_rag_module.search_documents("spindle rebuild", n_results=10, customer="Harbor", identity=identity)
+
+    assert {r["document_id"] for r in res["results"]} == {"wo-comma"}
+
+
+def test_no_note_when_the_fallback_finds_nothing_either(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_HARBOR)
+    identity = RequestIdentity(permitted_document_ids=[])
+
+    res = docsvc_rag_module.search_documents("spindle rebuild", n_results=10, customer="Harbor", identity=identity)
+
+    assert res == {"results": []}
+
+
+# ---------------------------------------------------------------------------
 # Identity binding through make_dispatch/dispatch JSON round trip
 # ---------------------------------------------------------------------------
 
