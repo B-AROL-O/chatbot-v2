@@ -885,6 +885,24 @@ _HANDLERS = {
 }
 
 
+# The parameters each tool's schema declares as text.
+_TEXT_ARGS = {
+    tool["function"]["name"]: frozenset(
+        name for name, spec in tool["function"]["parameters"]["properties"].items() if spec.get("type") == "string"
+    )
+    for tool in TOOL_DEFINITIONS
+}
+
+
+def _numbers_to_text(name: str, args: dict) -> dict:
+    """``args`` with whole numbers turned into text where the tool expects text.
+
+    The schema is not enforced on the model, which sometimes sends a serial
+    as ``90001`` instead of ``"90001"``.
+    """
+    return {k: str(v) if type(v) is int and k in _TEXT_ARGS[name] else v for k, v in args.items()}
+
+
 def make_dispatch(
     identity: RequestIdentity | None = None,
     default_serial: str | None = None,
@@ -920,7 +938,7 @@ def make_dispatch(
         if name == "search_documents" and default_serial and not args.get("serial"):
             args = {**args, "serial": default_serial}
         try:
-            result = handler(identity=bound_identity, **args)
+            result = handler(identity=bound_identity, **_numbers_to_text(name, args))
         except TypeError as exc:
             result = {"error": f"Bad arguments for {name}: {exc}"}
         except Exception as exc:  # broad on purpose: never crash the chat loop

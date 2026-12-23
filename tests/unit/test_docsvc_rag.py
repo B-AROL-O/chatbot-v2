@@ -874,6 +874,47 @@ def _serial_chunks(*serials):
     ]
 
 
+def _dispatch_recording_the_where(docsvc_rag_module, monkeypatch, args, identity=None):
+    """Dispatch one search_documents call with a stubbed library; return (result, where filters used)."""
+    wheres = []
+
+    def fake_search(query, n_results, identity, category, serial, customer, language):
+        where = docsvc_rag_module.build_where(
+            identity, category=category, serial=serial, customer=customer, language=language
+        )
+        wheres.append(where)
+        return [("id-1", "text", {"document_id": "doc-1"}, 0.1)]
+
+    monkeypatch.setattr(docsvc_rag_module, "_ensure_loaded", lambda: None)
+    monkeypatch.setattr(docsvc_rag_module, "_known_customers", list)
+    monkeypatch.setattr(docsvc_rag_module, "_search", fake_search)
+    return json.loads(docsvc_rag_module.make_dispatch(identity)("search_documents", args)), wheres
+
+
+def test_a_serial_sent_as_a_number_searches_like_the_same_text(docsvc_rag_module, monkeypatch):
+    """The model sometimes sends ``"serial": 90001`` although the schema says string."""
+    result, wheres = _dispatch_recording_the_where(docsvc_rag_module, monkeypatch, {"query": "q", "serial": 90001})
+    assert "error" not in result
+    assert wheres == [{"serial": "90001"}]
+
+
+def test_a_numeric_serial_outside_the_scope_still_matches_nothing(docsvc_rag_module, monkeypatch):
+    identity = RequestIdentity(permitted_serials=["90001"])
+    result, wheres = _dispatch_recording_the_where(
+        docsvc_rag_module, monkeypatch, {"query": "q", "serial": 90002}, identity
+    )
+    assert "error" not in result
+    assert wheres == [{"serial": {"$in": ["__none__"]}}]
+
+
+def test_other_text_arguments_sent_as_numbers_are_accepted_too(docsvc_rag_module, monkeypatch):
+    result, wheres = _dispatch_recording_the_where(
+        docsvc_rag_module, monkeypatch, {"query": 90001, "customer": 1234, "n_results": 3}
+    )
+    assert "error" not in result
+    assert wheres == [{"customer": "1234"}]
+
+
 def test_resolve_serial_finds_alphanumeric_serials_stored_in_lowercase(docsvc_rag_module, monkeypatch):
     """Serials like "123B" and "M0012345" were invisible to the 5-digit-only detector, so no
     machine was bound and the prompt told the model to ask which machine it was."""
