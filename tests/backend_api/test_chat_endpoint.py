@@ -876,3 +876,20 @@ def test_the_api_listens_on_loopback_unless_told_otherwise(value, host):
     )
     run = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60, check=False)
     assert f"HOST {host}\n" in run.stdout, run.stderr
+
+
+def test_config_reports_the_reranker_and_never_loads_it(app_client, monkeypatch):
+    from sme_chatbot.tools import docsvc_rag
+
+    monkeypatch.setattr(docsvc_rag, "_open_reranker", lambda: pytest.fail("the reranker was loaded"))
+    monkeypatch.setattr(docsvc_rag, "_reranker", None)
+    monkeypatch.setattr(config, "RERANKER_MODEL", "")
+    body = app_client.get("/config").json()
+    assert (body["reranker"], body["reranker_status"]) == (None, "off")
+
+    monkeypatch.setattr(config, "RERANKER_MODEL", "some/reranker")
+    body = app_client.get("/config").json()
+    assert (body["reranker"], body["reranker_status"]) == ("some/reranker", "not_loaded")
+
+    monkeypatch.setattr(docsvc_rag, "_reranker", False)
+    assert app_client.get("/config").json()["reranker_status"] == "failed"

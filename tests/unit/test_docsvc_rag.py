@@ -22,8 +22,10 @@ from __future__ import annotations
 
 import importlib
 import json
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -1123,6 +1125,7 @@ def test_a_failing_reranker_keeps_the_retrievers_order(docsvc_rag_module, monkey
 def test_a_reranker_that_cannot_load_is_tried_once(docsvc_rag_module, monkeypatch, caplog):
     import sentence_transformers
 
+    _fake_model_config(monkeypatch)
     loads = []
 
     def _missing(name, **_):
@@ -1133,10 +1136,82 @@ def test_a_reranker_that_cannot_load_is_tried_once(docsvc_rag_module, monkeypatc
     monkeypatch.setattr(docsvc_rag_module.config, "RERANKER_MODEL", "some/reranker")
     hits = _hits("a", "b")
 
-    assert docsvc_rag_module._rerank("q", hits) == hits
+    assert docsvc_rag_module._get_reranker(wait=True) is None
     assert docsvc_rag_module._rerank("q", hits) == hits
     assert loads == ["some/reranker"]
+    assert docsvc_rag_module.reranker_status() == "failed"
     assert "could not be loaded" in caplog.text
+
+
+def _fake_model_config(monkeypatch, architecture="XLMRobertaForSequenceClassification", num_labels=1):
+    import transformers
+
+    model_config = SimpleNamespace(architectures=[architecture], num_labels=num_labels)
+    monkeypatch.setattr(transformers.AutoConfig, "from_pretrained", lambda name: model_config)
+
+
+@pytest.mark.parametrize(
+    ("architecture", "num_labels"), [("BertModel", 1), ("BertForSequenceClassification", 3)]
+)
+def test_a_model_that_is_not_a_reranker_is_refused(docsvc_rag_module, monkeypatch, caplog, architecture, num_labels):
+    """An embedding model loads as a CrossEncoder too, and scores at random."""
+    import sentence_transformers
+
+    _fake_model_config(monkeypatch, architecture, num_labels)
+    monkeypatch.setattr(sentence_transformers, "CrossEncoder", lambda *a, **k: pytest.fail("weights were loaded"))
+    monkeypatch.setattr(docsvc_rag_module.config, "RERANKER_MODEL", "some/model")
+
+    assert docsvc_rag_module._get_reranker(wait=True) is None
+    assert "not a reranker" in caplog.text
+
+
+def test_a_real_reranker_config_is_accepted(docsvc_rag_module, monkeypatch):
+    import sentence_transformers
+
+    _fake_model_config(monkeypatch)
+    monkeypatch.setattr(sentence_transformers, "CrossEncoder", lambda *a, **k: "loaded")
+    monkeypatch.setattr(docsvc_rag_module.config, "RERANKER_MODEL", "some/reranker")
+
+    assert docsvc_rag_module._get_reranker(wait=True) == "loaded"
+    assert docsvc_rag_module.reranker_status() == "ready"
+
+
+def test_several_scores_per_pair_keep_the_retrievers_order(docsvc_rag_module, monkeypatch, caplog):
+    class _MultiLabel:
+        def predict(self, pairs, **_):
+            return np.zeros((len(pairs), 3))
+
+    _enable_reranker(docsvc_rag_module, monkeypatch, _MultiLabel())
+    hits = _hits("a", "b")
+
+    assert docsvc_rag_module._rerank("q", hits) == hits
+    assert "Reranking failed" in caplog.text
+
+
+def test_searches_do_not_wait_for_the_reranker_to_load(docsvc_rag_module, monkeypatch):
+    release = threading.Event()
+    opened = []
+
+    def _slow_open():
+        opened.append(1)
+        assert release.wait(10)
+        return _FakeReranker(["d", "b", "a", "c"])
+
+    monkeypatch.setattr(docsvc_rag_module.config, "RERANKER_MODEL", "some/reranker")
+    monkeypatch.setattr(docsvc_rag_module, "_open_reranker", _slow_open)
+    hits = _hits("a", "b", "c", "d")
+    assert docsvc_rag_module.reranker_status() == "not_loaded"
+    try:
+        # Would hang here, until the timeout above, if a search waited for the load.
+        assert docsvc_rag_module._rerank("q", hits) == hits
+        assert docsvc_rag_module._rerank("q", hits) == hits
+        assert docsvc_rag_module._reranker is None
+    finally:
+        release.set()
+
+    assert docsvc_rag_module._get_reranker(wait=True) is not None
+    assert opened == [1]
+    assert [h[0] for h in docsvc_rag_module._rerank("q", hits)] == ["a", "b", "d", "c"]
 
 
 def test_concurrent_first_reranks_load_one_model(docsvc_rag_module, monkeypatch):
@@ -1150,7 +1225,7 @@ def test_concurrent_first_reranks_load_one_model(docsvc_rag_module, monkeypatch)
     monkeypatch.setattr(docsvc_rag_module.config, "RERANKER_MODEL", "some/reranker")
     monkeypatch.setattr(docsvc_rag_module, "_open_reranker", _slow_open)
     with ThreadPoolExecutor(4) as pool:
-        list(pool.map(lambda _: docsvc_rag_module._rerank("q", _hits("a", "b")), range(4)))
+        list(pool.map(lambda _: docsvc_rag_module._get_reranker(wait=True), range(4)))
 
     assert loads == [1]
 

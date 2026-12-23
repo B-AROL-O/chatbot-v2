@@ -143,9 +143,11 @@ def warm_up(read_files: bool = False) -> None:
     lexical = _get_lexical()
     if lexical is not None:
         lexical.search("warm-up", limit=1)
-    _get_reranker()
     logger.info("warm-up: first queries ran in %.1f s", time.perf_counter() - step)
     logger.info("warm-up: documents store ready in %.1f s", time.perf_counter() - started)
+    if config.RERANKER_MODEL:
+        _get_reranker(wait=True)
+        logger.info("warm-up: reranker %s in %.1f s", reranker_status(), time.perf_counter() - started)
 
 
 def _read_file(path: Path, chunk_size: int = 8 << 20) -> int:
@@ -272,16 +274,26 @@ _RERANK_BATCH = 16
 
 # `False` = could not be loaded (don't retry on every search); `None` = not loaded yet.
 _reranker = None
-# Not _load_lock: a slow model download must not block searches that only need the store.
+# Held for the whole load, download included. Searches never wait for it.
 _reranker_load_lock = threading.Lock()
 _rerank_lock = threading.Lock()
 
 
 def _open_reranker():
-    """The ``RERANKER_MODEL`` cross-encoder, or ``False`` (with a warning) when it can't load."""
+    """The ``RERANKER_MODEL`` cross-encoder, or ``False`` (with a warning) when it can't be used."""
     try:
         from sentence_transformers import CrossEncoder
+        from transformers import AutoConfig
 
+        # CrossEncoder also loads an embedding model, with a randomly initialized
+        # scoring layer. Checked on the config, before any weights are downloaded.
+        model_config = AutoConfig.from_pretrained(config.RERANKER_MODEL)
+        architectures = model_config.architectures or []
+        if model_config.num_labels != 1 or not any(a.endswith("ForSequenceClassification") for a in architectures):
+            raise ValueError(
+                f"not a reranker: architectures={architectures}, num_labels={model_config.num_labels} "
+                "(expected a sequence-classification model with one label)"
+            )
         logger.info("Loading reranker %s", config.RERANKER_MODEL)
         return CrossEncoder(config.RERANKER_MODEL, max_length=_RERANK_MAX_TOKENS)
     except Exception:  # broad on purpose: search works without a reranker
@@ -291,19 +303,37 @@ def _open_reranker():
         return False
 
 
-def _get_reranker():
-    """The cross-encoder, or ``None`` when reranking is off or the model can't load.
-
-    Thread-safe like ``_get_lexical``: concurrent first calls load one model.
-    """
+def _load_reranker() -> None:
     global _reranker
+    with _reranker_load_lock:
+        if _reranker is None:
+            _reranker = _open_reranker()
+
+
+def _get_reranker(wait: bool = False):
+    """The cross-encoder, or ``None`` when reranking is off, not ready or the model can't load.
+
+    The first call starts the load. By default it runs in the background and
+    searches are not reranked until it ends, since a first download can take
+    minutes. ``wait=True`` (warm-up, benchmark) returns once it has ended.
+    """
     if not config.RERANKER_MODEL:
         return None
     if _reranker is None:
-        with _reranker_load_lock:
-            if _reranker is None:
-                _reranker = _open_reranker()
+        if wait:
+            _load_reranker()
+        elif not _reranker_load_lock.locked():
+            threading.Thread(target=_load_reranker, name="reranker-load", daemon=True).start()
     return _reranker or None
+
+
+def reranker_status() -> str:
+    """``off``, ``not_loaded``, ``loading``, ``ready`` or ``failed``. Never starts a load."""
+    if not config.RERANKER_MODEL:
+        return "off"
+    if _reranker is None:
+        return "loading" if _reranker_load_lock.locked() else "not_loaded"
+    return "ready" if _reranker else "failed"
 
 
 def _blend(hits: list, scores: list[float]) -> list:
@@ -321,7 +351,7 @@ def _blend(hits: list, scores: list[float]) -> list:
 def _rerank(
     query: str, hits: list[tuple[str, str, dict, float | None]]
 ) -> list[tuple[str, str, dict, float | None]]:
-    """``hits`` reordered with the cross-encoder; unchanged when it is off or fails.
+    """``hits`` reordered with the cross-encoder; unchanged when it is off, not ready or fails.
 
     Only reorders: it never adds a hit, so access control is unaffected.
     """
@@ -335,10 +365,10 @@ def _rerank(
             scores = reranker.predict(
                 [(query, hit[1]) for hit in hits], batch_size=_RERANK_BATCH, show_progress_bar=False
             )
+        return _blend(hits, [float(score) for score in scores])
     except Exception:  # broad on purpose: a failed rerank must not fail the search
         logger.warning("Reranking failed; keeping the retrievers' order.", exc_info=True)
         return hits
-    return _blend(hits, [float(score) for score in scores])
 
 
 def _result_entry(text: str, meta: dict, distance: float | None) -> dict:

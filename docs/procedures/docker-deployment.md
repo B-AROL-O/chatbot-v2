@@ -237,9 +237,15 @@ rules do not change.
   # .env: RERANKER_MODEL=/app/data/models/bge-reranker-v2-m3
   ```
 
+- **Loading runs in the background.** Until it ends, results keep the usual
+  order. `RETRIEVAL_WARMUP=on` or `full` starts it at startup instead of on the
+  first search.
 - **If the model can't load or fails**, the backend logs a warning and returns
-  results in the usual order. After a failed load, restart to try again.
-- `RETRIEVAL_WARMUP=on` or `full` also loads the reranker at startup.
+  results in the usual order. The same goes for a model that is not a reranker
+  (a sequence-classification model with one label), such as an embedding model.
+  After a failed load, restart to try again.
+- `GET /config` reports `reranker` and `reranker_status`. Wait for `ready`
+  before measuring with it.
 
 `sme-chatbot-eval-retrieval` adds a `reranked` column when it is set.
 

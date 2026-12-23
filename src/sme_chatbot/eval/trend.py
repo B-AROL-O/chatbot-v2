@@ -81,7 +81,7 @@ def _scope(only: str | None, total_rows: int) -> str:
 
 def _settings(backend_config: dict | None) -> dict:
     """The backend settings that change answers, as reported by `/config` (absent in older runs)."""
-    keep = ("llm_api", "temperature", "seed", "max_tokens", "reasoning_effort", "search_budget", "pre_search")
+    keep = ("llm_api", "temperature", "seed", "max_tokens", "reasoning_effort", "search_budget", "pre_search", "reranker")
     cfg = backend_config or {}
     # llm_api is shown only when it is not the default, like the unset settings.
     return {k: cfg[k] for k in keep if cfg.get(k) not in (None, False, "chat_completions")}

@@ -62,11 +62,13 @@ def rank_item(item: EvalItem, depth: int, *, offset: int, tolerance: int) -> Ite
     from sme_chatbot.tools.access_filter import build_where
 
     where = build_where(RequestIdentity(), serial=item.serial)
-    dense = docsvc_rag._dense_hits(item.domanda, where, depth)
-    lexical = docsvc_rag._lexical_hits(item.domanda, where, depth)
-    fused = docsvc_rag._fuse(dense, lexical)
-    ranked = {"dense": dense, "lexical": lexical, "hybrid": fused[:depth]}
-    if docsvc_rag._get_reranker() is not None:
+    pool = docsvc_rag._CANDIDATES
+    dense = docsvc_rag._dense_hits(item.domanda, where, max(depth, pool))
+    lexical = docsvc_rag._lexical_hits(item.domanda, where, max(depth, pool))
+    # Fused from as many candidates as production takes, whatever the depth reported.
+    fused = docsvc_rag._fuse(dense[:pool], lexical[:pool])
+    ranked = {"dense": dense[:depth], "lexical": lexical[:depth], "hybrid": fused[:depth]}
+    if docsvc_rag._get_reranker(wait=True) is not None:
         ranked["reranked"] = docsvc_rag._rerank(item.domanda, fused)[:depth]
 
     out = ItemRank(
@@ -107,7 +109,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--dataset", action="append", help="A *-domande.csv (repeatable; default: all in $EVAL_DATASETS_DIR)")
     parser.add_argument("--only", default=None, help="Subset, e.g. Q01,Q05-Q08")
-    parser.add_argument("--depth", type=int, default=20, help="Results fetched per strategy (default 20)")
+    parser.add_argument("--depth", type=int, default=20, help="Ranks reported per strategy (default 20)")
     parser.add_argument("--page-offset", type=int, default=10)
     parser.add_argument("--page-tolerance", type=int, default=2)
     parser.add_argument("--json", type=Path, default=None, help="Also write the ranks as JSON here")
@@ -127,7 +129,7 @@ def main(argv: list[str] | None = None) -> int:
     if docsvc_rag._get_lexical() is None:
         print("warning: no lexical index; the lexical/hybrid columns equal dense-only.", file=sys.stderr)
 
-    if config.RERANKER_MODEL and docsvc_rag._get_reranker() is None:
+    if config.RERANKER_MODEL and docsvc_rag._get_reranker(wait=True) is None:
         print(f"warning: reranker {config.RERANKER_MODEL} not loaded; no reranked column.", file=sys.stderr)
 
     ranks: list[ItemRank] = []
