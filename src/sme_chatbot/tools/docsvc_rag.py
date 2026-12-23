@@ -110,7 +110,7 @@ def warm_up(read_files: bool = False) -> None:
     Loads the model and opens the collection, then runs one query of each
     kind a request makes: a dense query (Chroma loads the HNSW index into
     memory on the first one), a metadata lookup like ``resolve_serial``'s
-    and a lexical query.
+    and a lexical query. Loads the reranker too, when one is configured.
 
     ``read_files`` first reads every file of the store and the lexical index
     once, so their pages are in the OS page cache. Without it, on a cold
@@ -143,6 +143,7 @@ def warm_up(read_files: bool = False) -> None:
     lexical = _get_lexical()
     if lexical is not None:
         lexical.search("warm-up", limit=1)
+    _get_reranker()
     logger.info("warm-up: first queries ran in %.1f s", time.perf_counter() - step)
     logger.info("warm-up: documents store ready in %.1f s", time.perf_counter() - started)
 
@@ -261,6 +262,83 @@ def _fuse(
             if chunk_id not in hits or hits[chunk_id][3] is None:
                 hits[chunk_id] = hit
     return [hits[c] for c in sorted(scores, key=lambda c: -scores[c])]
+
+
+# --- Optional cross-encoder reranker (RERANKER_MODEL) ------------------------
+
+# Tokens of query + chunk the cross-encoder reads; longer pairs are truncated.
+_RERANK_MAX_TOKENS = 512
+_RERANK_BATCH = 16
+
+# `False` = could not be loaded (don't retry on every search); `None` = not loaded yet.
+_reranker = None
+# Not _load_lock: a slow model download must not block searches that only need the store.
+_reranker_load_lock = threading.Lock()
+_rerank_lock = threading.Lock()
+
+
+def _open_reranker():
+    """The ``RERANKER_MODEL`` cross-encoder, or ``False`` (with a warning) when it can't load."""
+    try:
+        from sentence_transformers import CrossEncoder
+
+        logger.info("Loading reranker %s", config.RERANKER_MODEL)
+        return CrossEncoder(config.RERANKER_MODEL, max_length=_RERANK_MAX_TOKENS)
+    except Exception:  # broad on purpose: search works without a reranker
+        logger.warning(
+            "Reranker %s could not be loaded; search results are not reranked.", config.RERANKER_MODEL, exc_info=True
+        )
+        return False
+
+
+def _get_reranker():
+    """The cross-encoder, or ``None`` when reranking is off or the model can't load.
+
+    Thread-safe like ``_get_lexical``: concurrent first calls load one model.
+    """
+    global _reranker
+    if not config.RERANKER_MODEL:
+        return None
+    if _reranker is None:
+        with _reranker_load_lock:
+            if _reranker is None:
+                _reranker = _open_reranker()
+    return _reranker or None
+
+
+def _blend(hits: list, scores: list[float]) -> list:
+    """Equal-weight Reciprocal Rank Fusion of the order of ``hits`` and the order of ``scores``.
+
+    Blended because the cross-encoder alone moves some hits the retrievers
+    ranked well out of the top results. Ties keep the order of ``hits``.
+    """
+    by_score = sorted(range(len(hits)), key=lambda i: -scores[i])
+    rerank_rank = {i: rank for rank, i in enumerate(by_score)}
+    order = sorted(range(len(hits)), key=lambda i: -(1 / (_RRF_K + i + 1) + 1 / (_RRF_K + rerank_rank[i] + 1)))
+    return [hits[i] for i in order]
+
+
+def _rerank(
+    query: str, hits: list[tuple[str, str, dict, float | None]]
+) -> list[tuple[str, str, dict, float | None]]:
+    """``hits`` reordered with the cross-encoder; unchanged when it is off or fails.
+
+    Only reorders: it never adds a hit, so access control is unaffected.
+    """
+    if len(hits) < 2:
+        return hits
+    reranker = _get_reranker()
+    if reranker is None:
+        return hits
+    try:
+        with _rerank_lock:  # one shared model, as in _embed
+            scores = reranker.predict(
+                [(query, hit[1]) for hit in hits], batch_size=_RERANK_BATCH, show_progress_bar=False
+            )
+    except Exception:  # broad on purpose: a failed rerank must not fail the search
+        logger.warning("Reranking failed; keeping the retrievers' order.", exc_info=True)
+        return hits
+    return _blend(hits, [float(score) for score in scores])
 
 
 def _result_entry(text: str, meta: dict, distance: float | None) -> dict:
@@ -429,6 +507,9 @@ def search_documents(
 
     Without a lexical index (not built, or ``RETRIEVAL_MODE=dense``) this is
     the original dense-only search.
+
+    With ``RERANKER_MODEL`` set, a cross-encoder reorders the candidates before
+    the first ``n_results`` are kept (``_rerank``).
     """
     error = _ensure_loaded()
     if error:
@@ -485,10 +566,10 @@ def _search(query, n_results, identity, category, serial, customer, language) ->
         "all" if identity.permitted_serials is None else len(identity.permitted_serials),
     )
     k = max(n_results, _CANDIDATES)
-    dense = _dense_hits(query, where, k if _get_lexical() else n_results)
+    dense = _dense_hits(query, where, k if _get_lexical() or _get_reranker() else n_results)
     lexical = _lexical_hits(query, where, k)
     fused = _fuse(dense, lexical) if lexical else dense
-    return fused[:n_results]
+    return _rerank(query, fused)[:n_results]
 
 
 # --- read_pages: follow the manual's own cross-references (plan WP4) ---------

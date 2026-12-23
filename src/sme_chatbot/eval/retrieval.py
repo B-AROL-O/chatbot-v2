@@ -4,7 +4,8 @@
 
 Sends each golden question straight to the ``documents`` retriever — no LLM,
 no HTTP — and reports whether the gold page comes back, per strategy
-(``dense``, ``lexical``, ``hybrid``). One run takes seconds, against the
+(``dense``, ``lexical``, ``hybrid``, plus ``reranked`` when ``RERANKER_MODEL``
+is set). One run takes seconds (minutes with a reranker on a CPU), against the
 35 minutes of a full ``sme-chatbot-eval`` run, so it is the oracle for any
 retrieval change (fusion, chunking, embedding model, reranker).
 
@@ -28,6 +29,7 @@ import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from sme_chatbot import config
 from sme_chatbot.eval.dataset import DatasetError, EvalItem, discover_datasets, load_dataset, parse_only
 from sme_chatbot.eval.scoring import _document_key
 
@@ -62,7 +64,10 @@ def rank_item(item: EvalItem, depth: int, *, offset: int, tolerance: int) -> Ite
     where = build_where(RequestIdentity(), serial=item.serial)
     dense = docsvc_rag._dense_hits(item.domanda, where, depth)
     lexical = docsvc_rag._lexical_hits(item.domanda, where, depth)
-    ranked = {"dense": dense, "lexical": lexical, "hybrid": docsvc_rag._fuse(dense, lexical)[:depth]}
+    fused = docsvc_rag._fuse(dense, lexical)
+    ranked = {"dense": dense, "lexical": lexical, "hybrid": fused[:depth]}
+    if docsvc_rag._get_reranker() is not None:
+        ranked["reranked"] = docsvc_rag._rerank(item.domanda, fused)[:depth]
 
     out = ItemRank(
         id=item.id,
@@ -83,13 +88,14 @@ def recall_at(ranks: list[ItemRank], strategy: str, k: int) -> float:
 
 
 def render(ranks: list[ItemRank], ks: tuple[int, ...]) -> str:
-    lines = ["| ID | PDF page | " + " | ".join(STRATEGIES) + " | Domanda |", "| --- | --- |" + " ---: |" * len(STRATEGIES) + " --- |"]
+    strategies = tuple(ranks[0].ranks) if ranks else STRATEGIES
+    lines = ["| ID | PDF page | " + " | ".join(strategies) + " | Domanda |", "| --- | --- |" + " ---: |" * len(strategies) + " --- |"]
     for r in ranks:
-        cells = [str(r.ranks[s]) if r.ranks[s] is not None else "—" for s in STRATEGIES]
+        cells = [str(r.ranks[s]) if r.ranks[s] is not None else "—" for s in strategies]
         lines.append(f"| {r.id} | {', '.join(map(str, r.expected_pdf_pages))} | " + " | ".join(cells) + f" | {r.question} |")
-    lines += ["", "| recall@k | " + " | ".join(STRATEGIES) + " |", "| --- |" + " ---: |" * len(STRATEGIES)]
+    lines += ["", "| recall@k | " + " | ".join(strategies) + " |", "| --- |" + " ---: |" * len(strategies)]
     for k in ks:
-        lines.append(f"| @{k} | " + " | ".join(f"{recall_at(ranks, s, k):.2f}" for s in STRATEGIES) + " |")
+        lines.append(f"| @{k} | " + " | ".join(f"{recall_at(ranks, s, k):.2f}" for s in strategies) + " |")
     lines.append(f"\n{len(ranks)} items with a gold page.")
     return "\n".join(lines)
 
@@ -120,6 +126,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if docsvc_rag._get_lexical() is None:
         print("warning: no lexical index; the lexical/hybrid columns equal dense-only.", file=sys.stderr)
+
+    if config.RERANKER_MODEL and docsvc_rag._get_reranker() is None:
+        print(f"warning: reranker {config.RERANKER_MODEL} not loaded; no reranked column.", file=sys.stderr)
 
     ranks: list[ItemRank] = []
     try:

@@ -65,3 +65,19 @@ def test_recall_at_counts_ranks_within_k():
     assert retrieval.recall_at(ranks, "hybrid", 5) == 1.0
     assert retrieval.recall_at(ranks, "lexical", 1) == 0.0
     assert "| @5 |" in retrieval.render(ranks, (1, 5))
+
+
+def test_the_reranked_column_appears_only_with_a_reranker(monkeypatch):
+    monkeypatch.setattr(docsvc_rag, "_dense_hits", lambda q, where, k: [])
+    monkeypatch.setattr(docsvc_rag, "_lexical_hits", lambda q, where, k: [_hit(40), _hit(18)])
+
+    monkeypatch.setattr(docsvc_rag, "_get_reranker", lambda: None)
+    without = retrieval.rank_item(_item(), 20, offset=10, tolerance=2)
+    monkeypatch.setattr(docsvc_rag, "_get_reranker", object)
+    monkeypatch.setattr(docsvc_rag, "_rerank", lambda q, hits: hits[::-1])
+    with_reranker = retrieval.rank_item(_item(), 20, offset=10, tolerance=2)
+
+    assert "reranked" not in without.ranks
+    assert "reranked" not in retrieval.render([without], (1,))
+    assert (with_reranker.ranks["hybrid"], with_reranker.ranks["reranked"]) == (2, 1)
+    assert "| hybrid | reranked |" in retrieval.render([with_reranker], (1,))

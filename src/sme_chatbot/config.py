@@ -206,6 +206,12 @@ LEXICAL_INDEX_PATH = os.environ.get("LEXICAL_INDEX_PATH", "").strip() or os.path
     CHROMA_DOCSVC_DIR, "lexical_fts.sqlite3"
 )
 
+# Cross-encoder that reranks the search candidates: a Hugging Face model id or a local
+# directory, e.g. "BAAI/bge-reranker-v2-m3". Empty (the default) = no reranking.
+# Its order is blended with the retrievers' order, it does not replace it. It scores up to
+# 40 candidates per search, which takes seconds on a CPU.
+RERANKER_MODEL = os.environ.get("RERANKER_MODEL", "").strip()
+
 # Load the retrieval stores at API startup instead of on the first request,
 # in a background thread: "off" (the default), "on" (load the
 # model, open the collections, run one query of each kind) or "full" ("on",

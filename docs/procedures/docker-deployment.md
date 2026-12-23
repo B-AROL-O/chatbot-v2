@@ -210,10 +210,38 @@ the frontend needs another. Key ones (full reference: `.env.example`):
 | `GRADIO_AUTH_USERNAME`, `GRADIO_AUTH_PASSWORD` | Login every visitor of the Gradio frontend must enter. Set both or neither; unset means no login. A basic gate, not a login per user: one password shared by everyone, with no lockout after failed tries, sent in clear over plain HTTP on :7860. Use a long random password and TLS in front of :7860, or keep `CHATBOT_SHARE` off wherever real data is served |
 | `CHATBOT_SHARE` | `true` also publishes the frontend on a public `gradio.live` link. The frontend refuses to start with it unless the login above is set. Default `false` |
 | `RETRIEVAL_WARMUP` | `off` (default), `on` or `full` — load the retrieval stores at startup instead of on the first request; see below |
+| `RERANKER_MODEL` | Empty (default) = off. A cross-encoder that reranks search candidates in the documents domain; see below |
 | `HF_TOKEN` | Hugging Face token (only needed if the embedding model is gated) |
 | `LOG_LEVEL` | Python log level — `INFO` (default) or `DEBUG`. `DEBUG` also logs each user message, answer and tool call (search queries, SQL); `INFO` never does |
 | `OTEL_METRICS_ENABLED` / `OTEL_LOGS_ENABLED` | `false` (default). Export metrics / log records over OTLP; see [Exporting metrics and logs over OTLP](#exporting-metrics-and-logs-over-otlp) |
 | `OTEL_EXPORTER_OTLP_*`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_METRIC_EXPORT_INTERVAL` | The standard OpenTelemetry SDK settings (endpoint, protocol, headers, TLS, timeout); `.env.example` lists them |
+
+### Reranking search results (`RERANKER_MODEL`)
+
+With a cross-encoder set, for example `BAAI/bge-reranker-v2-m3`, every
+`search_documents` call scores its candidates (up to 40) against the query and
+blends that order with the retrievers' order (reciprocal rank fusion, equal
+weights). It only reorders candidates: the number of results and the access
+rules do not change.
+
+- **Speed.** `bge-reranker-v2-m3` took 5 to 6 s per search on 16 CPU threads.
+  Searches are reranked one at a time, so concurrent requests queue. Measure it
+  on your hardware before turning it on.
+- **The model is not in the image**, and the image runs with
+  `HF_HUB_OFFLINE=1`, so a model id does not load there. Download the model
+  (about 2.3 GB) under the mounted `data/` and set its path:
+
+  ```bash
+  uvx --from huggingface_hub hf download BAAI/bge-reranker-v2-m3 \
+    --local-dir data/models/bge-reranker-v2-m3
+  # .env: RERANKER_MODEL=/app/data/models/bge-reranker-v2-m3
+  ```
+
+- **If the model can't load or fails**, the backend logs a warning and returns
+  results in the usual order. After a failed load, restart to try again.
+- `RETRIEVAL_WARMUP=on` or `full` also loads the reranker at startup.
+
+`sme-chatbot-eval-retrieval` adds a `reranked` column when it is set.
 
 ### Warming up retrieval at startup (`RETRIEVAL_WARMUP`)
 
