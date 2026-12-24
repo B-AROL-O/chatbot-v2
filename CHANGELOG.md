@@ -5,11 +5,14 @@ Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 
 ## Unreleased
 
-Security fixes. After upgrading, run `sme-ingest-docsvc` once without filters
-or `--limit` (and `sme-ingest-s3` if you use it), so that documents already
-indexed get their current access data. `--dry-run` lists what would change.
-If you run `sme-chatbot-api` without Docker and reach it from another machine,
-set `API_HOST=0.0.0.0`, with `AUTH_MODE=jwt` or an authenticating proxy.
+Mostly security fixes. The entries marked "Changed" can affect an existing
+deployment: read them before upgrading.
+
+After upgrading, run `sme-ingest-docsvc` once without filters or `--limit`
+(and `sme-ingest-s3` if you use it), so that documents already indexed get
+their current access data. `--dry-run` lists what would change. If you run
+`sme-chatbot-api` without Docker and reach it from another machine, set
+`API_HOST=0.0.0.0`, with `AUTH_MODE=jwt` or an authenticating proxy.
 
 - Changed: `REQUIRE_SCOPE=true` with an empty `ENABLED_DOMAINS` serves only the
   documents domain. The sample domains ignore the request's scope, so they
@@ -48,8 +51,15 @@ set `API_HOST=0.0.0.0`, with `AUTH_MODE=jwt` or an authenticating proxy.
 - Changed (Helm chart 0.4.0): `api.service.type` other than `ClusterIP` is
   refused unless `AUTH_MODE` is `jwt`, like an ingress to the api. The install
   notes warn when the Gradio Service is reachable from outside the cluster
+- `search_documents` finds a customer under every stored spelling: its
+  `customer` filter ignores case, punctuation and legal forms (LLC, S.p.A.,
+  ...) and accepts a short form of the name. It used to need the exact stored
+  name. When nothing matches, the search runs again without that filter and
+  tells the model so. What the user may see does not change (#75)
 - The release workflow gives write access only to the jobs that publish, and
   every GitHub action is pinned to a commit
+- Dependency updates: openai 3.74.1, gradio 6.34.0, boto3 1.45.5, pymupdf 2.3,
+  opentelemetry-exporter-otlp-proto-http 1.46.2
 
 ## 2.4.0 — 2026-12-21
 
