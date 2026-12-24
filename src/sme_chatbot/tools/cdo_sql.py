@@ -3,6 +3,7 @@
 import logging
 import re
 import sqlite3
+import time
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -12,6 +13,21 @@ logger = logging.getLogger(__name__)
 # `.parent` below accounts for the src/sme_chatbot/ nesting introduced by the move.)
 DB_PATH = Path(__file__).resolve().parent.parent.parent.parent / "data" / "cdo.db"
 MAX_ROWS = 200
+
+# What one query may cost (ADR-0002). The model writes the SQL, so a question can lead to one
+# that never ends or builds huge values, and it would hold a worker thread of the API even
+# after the client has gone.
+MAX_QUERY_SECONDS = 3.0
+# The rows past this many characters of values are dropped, like those past MAX_ROWS.
+MAX_RESULT_CHARS = 200_000
+# One value or row, inside the query too. SQLite checks the deadline between operations, never
+# within one, so this also keeps a single operation short: trim() on two 200 kB strings takes
+# seconds, on 20 kB ones about 40 ms.
+MAX_VALUE_BYTES = 20_000
+MAX_SQL_BYTES = 10_000
+MAX_LIKE_PATTERN_BYTES = 1_000
+# SQLite virtual machine steps between two looks at the clock.
+_DEADLINE_CHECK_STEPS = 100
 
 # Schema summary fed to the LLM so it can write correct SQL.
 SCHEMA_DESCRIPTION = f"""\
@@ -76,6 +92,42 @@ def _is_safe(sql: str) -> bool:
     return True
 
 
+def _limit(con: sqlite3.Connection) -> None:
+    """Bound what the next query on ``con`` can cost; the clock starts now."""
+    con.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_VALUE_BYTES)
+    con.setlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH, MAX_SQL_BYTES)
+    con.setlimit(sqlite3.SQLITE_LIMIT_LIKE_PATTERN_LENGTH, MAX_LIKE_PATTERN_BYTES)
+    deadline = time.monotonic() + MAX_QUERY_SECONDS
+    con.set_progress_handler(lambda: time.monotonic() > deadline, _DEADLINE_CHECK_STEPS)
+
+
+def _fetch(cur: sqlite3.Cursor) -> tuple[list[dict], str | None]:
+    """The rows within MAX_ROWS and MAX_RESULT_CHARS, and a note if any were left out."""
+    rows: list[dict] = []
+    size = 0
+    for row in cur:
+        if len(rows) == MAX_ROWS:
+            return rows, f"Result truncated to {MAX_ROWS} rows."
+        size += sum(len(value) if isinstance(value, (str, bytes)) else 1 for value in row)
+        if size > MAX_RESULT_CHARS:
+            return rows, f"Result truncated to {len(rows)} rows: it is too large. Select fewer columns."
+        rows.append(dict(row))
+    return rows, None
+
+
+def _error_message(exc: sqlite3.Error) -> str:
+    """What the model is told, so it can write a query that fits the limits."""
+    code = getattr(exc, "sqlite_errorcode", None)
+    if code == sqlite3.SQLITE_INTERRUPT:
+        return f"Query stopped: it ran longer than {MAX_QUERY_SECONDS:g} s. Write a simpler query."
+    if code == sqlite3.SQLITE_TOOBIG:
+        return (
+            f"Query stopped: a value is larger than {MAX_VALUE_BYTES} bytes. "
+            "Return rows instead of joining many values into one."
+        )
+    return f"SQL error: {exc}"
+
+
 def query_cdo_db(sql: str) -> dict:
     """Run a read-only SELECT and return {"columns": [...], "rows": [...]}."""
     if not _is_safe(sql):
@@ -90,22 +142,19 @@ def query_cdo_db(sql: str) -> dict:
         con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
         con.row_factory = sqlite3.Row
         try:
+            _limit(con)
             cur = con.execute(sql)
-            rows = cur.fetchmany(MAX_ROWS + 1)
             columns = [d[0] for d in cur.description] if cur.description else []
+            rows, note = _fetch(cur)
         finally:
             con.close()
     except sqlite3.Error as exc:
         # sqlite's message can quote the model's SQL (literals included): DEBUG only.
-        logger.warning("SQL error (%s)", type(exc).__name__)
+        logger.warning("SQL error (%s)", getattr(exc, "sqlite_errorname", None) or type(exc).__name__)
         logger.debug("SQL error: %s", exc)
-        return {"error": f"SQL error: {exc}"}
+        return {"error": _error_message(exc)}
 
-    truncated = len(rows) > MAX_ROWS
-    result = {
-        "columns": columns,
-        "rows": [dict(r) for r in rows[:MAX_ROWS]],
-    }
-    if truncated:
-        result["note"] = f"Result truncated to {MAX_ROWS} rows."
+    result = {"columns": columns, "rows": rows}
+    if note:
+        result["note"] = note
     return result

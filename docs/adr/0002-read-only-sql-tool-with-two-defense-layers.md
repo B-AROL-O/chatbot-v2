@@ -24,10 +24,20 @@ Two independent layers, both mandatory:
 Results are capped (200 rows) to bound context size. Neither layer may be weakened or
 bypassed, even if the other seems sufficient.
 
+Added 2026-12-24: read-only is not harmless, as an endless or huge `SELECT` can exhaust
+the backend. Every query therefore also has a deadline (3 s, checked by a SQLite progress
+handler) and size limits on each value, the statement and the whole result. The value
+limit is part of the deadline: SQLite cannot stop in the middle of one operation, so no
+single operation may be handed enough data to run long.
+
 ## Consequences
 
 - A bug in either layer is not exploitable on its own (defense in depth).
 - The tool can never serve write use cases; any future write path must be a separate,
   deliberately designed tool — not a relaxation of this one.
+- A query that joins many values into one long string (over 20 kB) is refused; the error
+  tells the model to return rows instead.
+- Until its deadline a query can still write temporary files, to sort a huge intermediate
+  result for example: gigabytes on a fast disk. SQLite deletes them when it stops.
 - Legitimate read-only constructs that the regex is too blunt for (e.g. CTEs with
   unusual formatting) may need sanitizer fixes rather than workarounds.

@@ -104,7 +104,7 @@ Runtime — answering a chat message
 | `src/sme_chatbot/core/domains.py` | `DomainConfig` registry — system prompt + tool definitions per domain (`sample_cdo`, `sample_manuals`, `documents`) |
 | `src/sme_chatbot/config.py` | Single source of truth for env vars — mirrors `.env.example` |
 | `frontends/gradio_app.py` | Thin Gradio HTTP/SSE client of the backend — no imports from `sme_chatbot`, HTTP only |
-| `src/sme_chatbot/tools/cdo_sql.py` | Read-only SQL executor: sanitizes input (only `SELECT`/`WITH`, blocks writes), opens SQLite in read-only mode, caps at 200 rows |
+| `src/sme_chatbot/tools/cdo_sql.py` | Read-only SQL executor: sanitizes input (only `SELECT`/`WITH`, blocks writes), opens SQLite in read-only mode, caps at 200 rows; stops a query after `MAX_QUERY_SECONDS` and limits value and result size (ADR-0002) |
 | `src/sme_chatbot/tools/cdo_rag.py` | Chroma semantic search: lazy-loaded embedding model + persistent collection |
 | `src/sme_chatbot/tools/manuals_rag.py` | Manual-specific RAG tool (separate Chroma collection) |
 | `src/sme_chatbot/tools/docsvc_rag.py` | `search_documents` (hybrid dense + BM25, RRF-fused) and `read_pages` over the DocumentService collection, with `access_filter.py`-built identity/scope filters; `resolve_serial` scopes a conversation to the matricola it names |

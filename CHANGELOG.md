@@ -3,6 +3,12 @@
 Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 [GitHub Releases page](https://github.com/B-AROL-O/chatbot-v2/releases).
 
+## Unreleased
+
+- Fixed: a SQL query of the `sample_cdo` domain stops after 3 seconds, and its
+  values and result are limited in size. An endless one used to hold a worker
+  thread for good
+
 ## 2.4.0 — 2026-12-21
 
 New settings are off by default. One default changed: Docker Compose now
