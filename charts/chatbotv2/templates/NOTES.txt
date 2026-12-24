@@ -38,10 +38,16 @@ Reach the API on http://localhost:8000 with:
 {{- $gradioServiceType := .Values.gradio.service.type | default "ClusterIP" }}
 {{- if and .Values.gradio.enabled (ne $gradioServiceType "ClusterIP") }}
 
+{{- if .Values.gradio.auth.username }}
+WARNING: gradio.service.type is {{ $gradioServiceType }}, which goes around the ingress: only the
+frontend's shared login protects that Service. Use ClusterIP with an ingress
+that authenticates, or restrict who can reach it (see the deployment guide).
+{{- else }}
 WARNING: gradio.service.type is {{ $gradioServiceType }}, and the Gradio frontend has no login:
 anyone who reaches that Service can query every document. Use ClusterIP with an
 ingress that authenticates, or restrict who can reach it (see the deployment
 guide).
+{{- end }}
 {{- end }}
 {{- if not .Values.persistence.enabled }}
 

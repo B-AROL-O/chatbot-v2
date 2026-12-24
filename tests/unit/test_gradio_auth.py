@@ -75,8 +75,12 @@ def test_main_never_puts_the_password_in_the_refusal(run_main):
 
 
 def test_main_passes_the_login_to_gradio(run_main):
-    assert run_main(share=True, username="demo", password="s3cret") == {"share": True, "auth": ("demo", "s3cret")}
+    launched = run_main(share=True, username="demo", password="s3cret")
+    assert set(launched) == {*gradio_app.launch_options(), "auth"}  # the content security policy stays
+    assert (launched["share"], launched["auth"], launched["ssr_mode"]) == (True, ("demo", "s3cret"), False)
 
 
 def test_main_without_share_or_login_launches_as_before(run_main):
-    assert run_main(share=False) == {"share": False, "auth": None}
+    launched = run_main(share=False)
+    assert set(launched) == {*gradio_app.launch_options(), "auth"}  # the content security policy stays
+    assert (launched["share"], launched["auth"], launched["ssr_mode"]) == (False, None, False)
