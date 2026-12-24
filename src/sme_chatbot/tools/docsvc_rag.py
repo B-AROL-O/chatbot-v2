@@ -459,7 +459,8 @@ def search_documents(
         # The stored name rarely equals the one the model guessed ("harbor springs" vs
         # "harbor springs llc"). Only the customer narrowing is dropped: identity
         # restrictions stay in build_where, so this never widens access.
-        logger.info("search_documents: no results with customer=%r; retrying without it", customer)
+        logger.info("search_documents: no results with the customer filter; retrying without it")
+        logger.debug("search_documents: the customer filter was %r", customer)
         hits = _search(query, n_results, identity, category, serial, None, language)
         if not hits and language is not None:
             hits = _search(query, n_results, identity, category, serial, None, None)

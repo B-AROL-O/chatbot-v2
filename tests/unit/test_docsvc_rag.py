@@ -429,6 +429,17 @@ def test_a_customer_filter_that_leaves_nothing_is_retried_without_it(docsvc_rag_
     assert "'Acme Foods'" in res["note"]
 
 
+def test_customer_names_are_logged_at_debug_only(docsvc_rag_module, monkeypatch, caplog):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_HARBOR)
+
+    with caplog.at_level("DEBUG", logger=docsvc_rag_module.logger.name):
+        docsvc_rag_module.search_documents("spindle rebuild", customer="Acme Foods")
+        docsvc_rag_module.search_documents("spindle rebuild", customer="Harbor Springs")
+
+    for name in ("acme", "harbor"):
+        assert {r.levelname for r in caplog.records if name in r.getMessage().lower()} == {"DEBUG"}
+
+
 def test_the_customer_fallback_keeps_the_other_filters(docsvc_rag_module, monkeypatch):
     chunks = [_customer_chunk("wo-62935", "harbor springs llc", serial="62935"),
               _customer_chunk("wo-40211", "harbor springs llc", serial="40211")]

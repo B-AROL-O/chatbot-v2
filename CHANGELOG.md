@@ -57,6 +57,8 @@ their current access data. `--dry-run` lists what would change. If you run
   instead of every variable in `.env`, secrets included. A host with its own
   copy of `docker-compose.yml` needs the new one. If your frontend relies on
   another variable, add it to the list there
+- Fixed: `search_documents` writes the customer's name to the log at `DEBUG`
+  only. A search that found nothing for a customer used to log it at `INFO`
 - Changed (Helm chart 0.4.0): `api.service.type` other than `ClusterIP` is
   refused unless `AUTH_MODE` is `jwt`, like an ingress to the api. The install
   notes warn when the Gradio Service is reachable from outside the cluster
