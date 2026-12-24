@@ -70,7 +70,8 @@ their current access data. `--dry-run` lists what would change. If you run
 - The release workflow gives write access only to the jobs that publish, and
   every GitHub action is pinned to a commit
 - Dependency updates: openai 3.74.1, gradio 6.34.0, boto3 1.45.5, pymupdf 2.3,
-  opentelemetry-exporter-otlp-proto-http 1.46.2
+  opentelemetry-exporter-otlp-proto-http 1.46.2. Security updates: pillow
+  13.0.0 and filelock 4.7.0
 
 ## 2.4.0 — 2026-12-21
 
