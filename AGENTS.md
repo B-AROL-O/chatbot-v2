@@ -103,7 +103,7 @@ Runtime — answering a chat message
 | `src/sme_chatbot/core/llm_api.py` | `LLM_API` switch: `chat_completions` (default) or `responses`. Adapts the `/v1/responses` stream into chat-completions-shaped chunks so `stream_chat`'s loop is the same on both |
 | `src/sme_chatbot/core/domains.py` | `DomainConfig` registry — system prompt + tool definitions per domain (`sample_cdo`, `sample_manuals`, `documents`) |
 | `src/sme_chatbot/config.py` | Single source of truth for env vars — mirrors `.env.example` |
-| `frontends/gradio_app.py` | Thin Gradio HTTP/SSE client of the backend — no imports from `sme_chatbot`, HTTP only |
+| `frontends/gradio_app.py` | Thin Gradio HTTP/SSE client of the backend — no imports from `sme_chatbot`, HTTP only. Its `Content-Security-Policy` keeps an answer from loading images or media from other servers: launch it through `launch_options()` |
 | `src/sme_chatbot/tools/cdo_sql.py` | Read-only SQL executor: sanitizes input (only `SELECT`/`WITH`, blocks writes), opens SQLite in read-only mode, caps at 200 rows; stops a query after `MAX_QUERY_SECONDS` and limits value and result size (ADR-0002) |
 | `src/sme_chatbot/tools/cdo_rag.py` | Chroma semantic search: lazy-loaded embedding model + persistent collection |
 | `src/sme_chatbot/tools/manuals_rag.py` | Manual-specific RAG tool (separate Chroma collection) |

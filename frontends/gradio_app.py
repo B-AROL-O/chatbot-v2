@@ -5,7 +5,7 @@ HTTP, per the frozen contract in
 ``docs/specs/2026-07-02-backend-split-and-docsvc-ingestion-plan.md`` §4.1.
 Deliberately has **no imports from ``sme_chatbot``** — this file dogfoods
 the exact same contract the future .NET portal proxy will consume. Only
-stdlib, ``httpx`` and ``gradio`` are used.
+stdlib, ``httpx``, ``gradio`` and the ``starlette`` it runs on are used.
 
 Run standalone with the backend already up (``uv run sme-chatbot-api``):
 
@@ -21,6 +21,8 @@ from collections.abc import Iterable, Iterator
 
 import gradio as gr
 import httpx
+from starlette.datastructures import MutableHeaders
+from starlette.middleware import Middleware
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper())
 logger = logging.getLogger(__name__)
@@ -445,9 +447,40 @@ def build_app(api_url: str = CHATBOT_API_URL, title: str = GRADIO_TITLE) -> gr.B
     return demo
 
 
+# Answers are rendered as markdown and HTML, and the model writes them from retrieved documents.
+# A document with planted instructions could make it emit an image whose URL carries the
+# conversation, which the browser would send by loading it. So the browser may load images,
+# audio and video from this server only. Links still work: they need a click.
+CONTENT_SECURITY_POLICY = "img-src 'self' data: blob:; media-src 'self' data: blob:"
+
+
+class ContentSecurityPolicyMiddleware:
+    """Adds ``CONTENT_SECURITY_POLICY`` to every HTTP response, without buffering streamed ones."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        async def send_with_policy(message):
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
+            await send(message)
+
+        await self.app(scope, receive, send_with_policy if scope["type"] == "http" else send)
+
+
+def launch_options() -> dict:
+    """Arguments of ``launch()``. No SSR: its Node server would serve the page without the policy."""
+    return {
+        "share": CHATBOT_SHARE,
+        "ssr_mode": False,
+        "app_kwargs": {"middleware": [Middleware(ContentSecurityPolicyMiddleware)]},
+    }
+
+
 if __name__ == "__main__":
     app = build_app()
     app.queue()
     if CHATBOT_SHARE:
         logger.info("CHATBOT_SHARE is set - launching with a public gradio.live share link")
-    app.launch(share=CHATBOT_SHARE)
+    app.launch(**launch_options())

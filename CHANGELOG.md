@@ -40,6 +40,9 @@ set `API_HOST=0.0.0.0`, with `AUTH_MODE=jwt` or an authenticating proxy.
   interface, because `AUTH_MODE` defaults to `dev`. `API_HOST` sets the address.
   The Docker image and `docker-compose.yml` set it to `0.0.0.0`, so containers
   work as before
+- Fixed: the Gradio page no longer loads images, audio or video from other
+  servers, which an answer built from a malicious document could use to send
+  the conversation out. Other clients that render answers need the same
 
 ## 2.4.0 — 2026-12-21
 

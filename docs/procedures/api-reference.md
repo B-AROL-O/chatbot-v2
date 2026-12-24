@@ -156,6 +156,19 @@ user to start a new conversation, as the Gradio frontend does.
 There is no limit on how many requests a caller may send. Where that matters,
 set one in the proxy in front of the API.
 
+### Showing an answer
+
+`content` is markdown the model wrote from the documents it retrieved. A
+document with planted instructions could make it contain an image, or other
+HTML, whose URL carries part of the conversation to another server as soon as
+it is displayed. A client that renders it must stop that. The Gradio frontend
+sends this header with its page, and removing image links from the text is not
+enough (HTML, SVG and CSS can load a URL too):
+
+```text
+Content-Security-Policy: img-src 'self' data: blob:; media-src 'self' data: blob:
+```
+
 ### Request scope
 
 `scope.machines` lists the serial numbers of the machines the end user may
