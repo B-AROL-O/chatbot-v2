@@ -94,6 +94,23 @@ def _rejected(token: str) -> str:
     return exc.value.detail
 
 
+def test_a_token_without_an_expiry_is_refused(jwks):
+    claims = jwt.get_unverified_claims(_token())
+    del claims["exp"]
+    token = jwt.encode(claims, _PRIVATE, algorithm="RS256", headers={"kid": "k1"})
+    with pytest.raises(HTTPException) as exc:
+        auth.get_identity(f"Bearer {token}", None)
+    assert exc.value.status_code == 401
+
+
+@pytest.mark.parametrize("claim", ["exp", "nbf", "iat"])
+@pytest.mark.parametrize("value", [None, [1], float("inf"), "soon"])
+def test_a_time_claim_that_is_not_a_number_is_a_401_not_a_500(jwks, claim, value):
+    with pytest.raises(HTTPException) as exc:
+        auth.get_identity(f"Bearer {_token(**{claim: value})}", None)
+    assert exc.value.status_code == 401
+
+
 # ---------------------------------------------------------------------------
 # AUTH_MODE and jwt-mode settings: fail at startup, never fall back to dev
 # ---------------------------------------------------------------------------

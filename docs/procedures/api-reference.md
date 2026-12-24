@@ -39,7 +39,7 @@ In `jwt` mode, the API does not start unless `JWT_AUDIENCE` is set and
   A v1.0 token's `aud` is the resource the caller requested, either the API's
   client-id GUID or its App ID URI (for example `api://chatbot`); list both
   when callers differ.
-- **Expiry:** not expired.
+- **Expiry:** has an `exp` claim, and it has not passed.
 - **`roles` claim**, only when `JWT_REQUIRED_ROLE` is set: contains that app
   role, compared exactly. A token that passes every check above but lacks the
   role gets `403`, not `401`: it is valid, but its holder is not the client the

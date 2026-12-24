@@ -7,7 +7,8 @@
   than at import time, so importing this module never makes a network call
   and dev-mode usage is never affected. A token must be signed by a key of
   the configured tenant, name that tenant as its issuer (v1 or v2 format) and
-  in ``tid``, and carry one of the ``JWT_AUDIENCE`` values. With
+  in ``tid``, carry one of the ``JWT_AUDIENCE`` values, and have an expiry
+  that has not passed. With
   ``JWT_REQUIRED_ROLE`` set, its ``roles`` claim must also contain that app
   role, or the request gets 403: the token is valid, but its holder is not the
   client the API serves. An unknown ``kid``
@@ -200,12 +201,19 @@ def _validate_jwt(token: str) -> dict:
             algorithms=[key.get("alg", "RS256")],
             issuer=_issuers(),
             # ``aud`` is checked below against every accepted value; jose takes only one.
-            options={"verify_aud": False},
+            # Without ``require_exp``, jose accepts a token with no ``exp``: valid forever.
+            options={"verify_aud": False, "require_exp": True},
         )
     except JOSEError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=f"Invalid token: {exc}",
+        ) from exc
+    except (TypeError, OverflowError) as exc:
+        # jose converts the time claims with int() and only expects a ValueError from it.
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid token: a time claim is not a number",
         ) from exc
     aud = claims.get("aud")
     token_audiences = {aud} if isinstance(aud, str) else set(aud or [])
