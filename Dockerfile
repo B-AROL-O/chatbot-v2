@@ -91,6 +91,10 @@ ENV PATH="/app/.venv/bin:${PATH}" \
 ARG APP_VERSION=dev
 ENV APP_VERSION="${APP_VERSION}"
 
+# Listen on every interface of the container: on the default, loopback, neither a
+# published port nor a Kubernetes probe would reach the API.
+ENV API_HOST=0.0.0.0
+
 # Numeric (= the app user above) so orchestrators can verify runAsNonRoot.
 USER 1000:1000
 

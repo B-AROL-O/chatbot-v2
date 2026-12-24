@@ -14,6 +14,19 @@ Databases you may want to inspect:
 
 ---
 
+## Keep the viewers on this machine
+
+Datasette and `sqlite_web` have no login, and these files hold customer orders and
+the text of every indexed document. Both listen on `127.0.0.1` by default: leave it
+that way, and don't add `--host 0.0.0.0`. VS Code forwards the port from the dev
+container anyway. For a store on another machine, use an SSH tunnel:
+
+```bash
+ssh -L 8001:127.0.0.1:8001 <host>   # then open http://localhost:8001 here
+```
+
+---
+
 ## Two gotchas with the Chroma files
 
 1. **Size** — after a full `sme-ingest-docsvc` run the file exceeds the free
@@ -36,7 +49,7 @@ file untouched, browser-based (VS Code auto-forwards the port from the dev
 container):
 
 ```bash
-uvx datasette --host 0.0.0.0 --port 8001 data/chroma_docsvc_db/chroma.sqlite3
+uvx datasette --port 8001 data/chroma_docsvc_db/chroma.sqlite3
 ```
 
 Then open <http://localhost:8001>. Works the same for `data/cdo.db`. Pass
@@ -44,7 +57,7 @@ Then open <http://localhost:8001>. Works the same for `data/cdo.db`. Pass
 the viewer cannot lock or modify a store the ingestion pipeline writes to:
 
 ```bash
-uvx datasette --host 0.0.0.0 --port 8001 --immutable data/chroma_docsvc_db/chroma.sqlite3
+uvx datasette --port 8001 --immutable data/chroma_docsvc_db/chroma.sqlite3
 ```
 
 ## Option 2 — sqlite3 CLI
@@ -65,7 +78,7 @@ Nice single-table browser UI, but it crashes on Chroma files because of the
 dangling FK (gotcha 2 above). It works fine directly on `data/cdo.db`:
 
 ```bash
-uv run pipx run sqlite_web --host 0.0.0.0 data/cdo.db
+uv run pipx run sqlite_web data/cdo.db
 ```
 
 For a Chroma file, patch the FK typo on a **copy** first (never edit the live
@@ -80,7 +93,7 @@ UPDATE sqlite_master SET sql = replace(sql, 'REFERENCES collection(id)', 'REFERE
  WHERE name='segments' AND type='table';
 PRAGMA writable_schema=0;
 EOF
-uv run pipx run sqlite_web --host 0.0.0.0 /tmp/chroma-fixed.sqlite3
+uv run pipx run sqlite_web /tmp/chroma-fixed.sqlite3
 ```
 
 The `.dbconfig defensive off` line is required — modern sqlite3 CLIs block

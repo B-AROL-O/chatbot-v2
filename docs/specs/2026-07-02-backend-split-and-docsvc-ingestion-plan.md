@@ -121,6 +121,7 @@ Root scripts `ingest_sample_cdo.py` / `ingest_sample_manuals.py` remain at the r
 
 - `domain`: required, one of the registered domain keys; unknown → `422`.
 - `history`: optional (default `[]`); roles restricted to `user`/`assistant`.
+- Size limits were added later: an oversized `message` or `history` → `422`, an oversized body → `413` (`docs/procedures/api-reference.md`, "Size limits").
 - `stream`: default `true`. With `stream=false` the endpoint returns a single JSON `ChatResponse` (same fields as the `done` event) — useful for tests and the future .NET proxy's first iteration.
 
 SSE stream (`text/event-stream`, via `sse-starlette`), event types:
@@ -148,7 +149,7 @@ class RequestIdentity:
 ```
 
 - `AUTH_MODE=dev` (default): no `Authorization` required. `user_id` from optional `X-User-Id` header. `permitted_document_ids=None`, `scopes={}`.
-- `AUTH_MODE=jwt`: validate `Authorization: Bearer` against Entra ID (`python-jose`, JWKS from `https://login.microsoftonline.com/{tenant}/discovery/v2.0/keys`, audience from env). 401 on failure. Claim→scope mapping is a stub in this phase (returns unrestricted identity after validation) — the ACL mapping exercise (report §12.3) fills it in later.
+- `AUTH_MODE=jwt`: validate `Authorization: Bearer` against Entra ID (`PyJWT`, JWKS from `https://login.microsoftonline.com/{tenant}/discovery/v2.0/keys`, audience from env). 401 on failure. Claim→scope mapping is a stub in this phase (returns unrestricted identity after validation) — the ACL mapping exercise (report §12.3) fills it in later.
 - Handlers and tools never read headers/tokens; they receive `RequestIdentity` only.
 
 ### 4.3 DocSvc chunk metadata schema (ChromaDB collection `docsvc`)
@@ -183,11 +184,13 @@ class RequestIdentity:
 
   **Collision policy:** the base/reserved keys above (`document_id`, `version_id`, `version_number`, `source`, `category`, `filename`, `page`, `chunk`) and `metadata`-flattened keys are written first; a `tags`-derived key is only added if its name doesn't already exist in chunk metadata. Reserved keys and DTO `metadata` always win over `tags` on a name collision.
 
+  *Changed 2026-12-24:* DTO `metadata` can no longer set a reserved key, nor `serial`, which is taken from `tags` only: it decides who may see the chunk.
+
   **Case:** tag values are stored lowercased (the OpenAPI tag pattern already forbids uppercase, but flattening lowercases unconditionally as a second guarantee). Because ChromaDB `where` equality is case-sensitive, query-side filter values built from business keys (`tools/access_filter.py`) must also be lowercased.
 
   **Observed tag key space** (for future readers, not exhaustive): `serial`, `base_filename`, `doc_type`, `classification_source`, `needs_review`. `serial` values are heterogeneous — some numeric (`91465`), some prefixed (`m01691`) — and only the numeric family aligns with `matricola` in `data/cdo.db`.
 
-- **Version lifecycle:** the pipeline ingests the **latest version only**. Before adding chunks for a document, delete stale chunks: `collection.delete(where={"$and": [{"document_id": <id>}, {"version_id": {"$ne": <latest_version_id>}}]})`.
+- **Version lifecycle:** the pipeline ingests the **latest version only**. Before adding chunks for a document, delete stale chunks: `collection.delete(where={"$and": [{"document_id": <id>}, {"version_id": {"$ne": <latest_version_id>}}]})`. *Changed 2026-12-24:* a document marked `deleted` has all its chunks removed, and the metadata of a document already indexed is updated on every run.
 
 ### 4.4 DocumentService REST contract (observed on dev; see `tests/documentservice_api/`)
 
@@ -207,6 +210,7 @@ class RequestIdentity:
 | `LLM_BASE_URL` | — (required by backend) | backend |
 | `LLM_API_TOKEN` | `""` | backend |
 | `LLM_MODEL` | `gpt-6-luna` | backend |
+| `API_HOST` | `127.0.0.1` (`0.0.0.0` in the Docker image) | backend |
 | `AUTH_MODE` | `dev` | backend |
 | `JWT_TENANT_ID`, `JWT_AUDIENCE` | unset (required when `AUTH_MODE=jwt`) | backend |
 | `CHROMA_CDO_DIR` | `data/chroma_cdo_db` | backend tools |
@@ -225,7 +229,7 @@ class RequestIdentity:
 
 ### 4.6 New dependencies (added in WP1, used everywhere)
 
-`fastapi>=0.115`, `uvicorn>=0.30`, `sse-starlette>=2.1`, `httpx>=0.27`, `msal>=1.28`, `python-jose[cryptography]>=3.3`. Dev group: `respx>=0.21` (httpx mocking), `pytest-asyncio>=0.24`. HTTP client choice is **httpx everywhere new** (DocSvc client, Gradio frontend, tests); `requests` stays only in the untouched test suites.
+`fastapi>=0.115`, `uvicorn>=0.30`, `sse-starlette>=2.1`, `httpx>=0.27`, `msal>=1.28`, `pyjwt[crypto]>=2.15`. Dev group: `respx>=0.21` (httpx mocking), `pytest-asyncio>=0.24`. HTTP client choice is **httpx everywhere new** (DocSvc client, Gradio frontend, tests); `requests` stays only in the untouched test suites.
 
 ---
 
@@ -257,7 +261,7 @@ Sizes: S ≈ <150 changed lines, M ≈ 150–400, L ≈ 400+.
 ### WP3 — FastAPI backend (M) — depends on WP2
 
 1. `api/schemas.py`: `ChatRequest`, `ChatMessage`, `ChatResponse`, `Citation` exactly per §4.1.
-2. `api/auth.py`: `get_identity` dependency implementing §4.2 (`dev` + `jwt` modes; `jwt` validates signature/audience/expiry via `python-jose` with JWKS fetched at startup and cached; claim→scope mapping stubbed to unrestricted).
+2. `api/auth.py`: `get_identity` dependency implementing §4.2 (`dev` + `jwt` modes; `jwt` validates signature/audience/expiry via `PyJWT` with JWKS fetched at startup and cached; claim→scope mapping stubbed to unrestricted).
 3. `api/streaming.py`: `ChatEvent → ServerSentEvent(event=…, data=json)` mapper.
 4. `api/main.py`: `create_app()` factory; `GET /health`; `POST /chat/message` — resolves domain (422 unknown), builds OpenAI client from config (module-level singleton), returns `EventSourceResponse` when `stream=true` else runs the generator to completion and returns `ChatResponse`. Uncaught generator exception → `error` SSE event, and non-stream mode → 500 JSON. `cli()` entry point runs uvicorn
    on `:8000`.

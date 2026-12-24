@@ -9,7 +9,8 @@ spec wins and this page has drifted.
 
 Base URL locally: `http://localhost:8000`. Interactive Swagger UI at
 `/docs`, raw schema at `/openapi.json` (both come from FastAPI for free — not
-hand-maintained).
+hand-maintained). They take no token, so they exist only with `AUTH_MODE=dev`; in
+`jwt` mode both answer `404`.
 
 ## Authentication
 
@@ -39,7 +40,8 @@ In `jwt` mode, the API does not start unless `JWT_AUDIENCE` is set and
   A v1.0 token's `aud` is the resource the caller requested, either the API's
   client-id GUID or its App ID URI (for example `api://chatbot`); list both
   when callers differ.
-- **Expiry:** not expired.
+- **Times:** has an `exp` claim, and it has not passed; `nbf` and `iat`, when
+  present, are not in the future.
 - **`roles` claim**, only when `JWT_REQUIRED_ROLE` is set: contains that app
   role, compared exactly. A token that passes every check above but lacks the
   role gets `403`, not `401`: it is valid, but its holder is not the client the
@@ -132,11 +134,42 @@ Request body:
 
 | Field | Required | Notes |
 | ----- | -------- | ----- |
-| `domain` | yes | One of the `GET /health` domain keys (`sample_cdo`, `sample_manuals`, `documents` by default; `ENABLED_DOMAINS` can leave some out). Unknown or disabled key → `422`. |
-| `message` | yes | The user's latest turn. |
-| `history` | no (default `[]`) | Prior turns, `role` restricted to `user`/`assistant`. |
+| `domain` | yes | One of the `GET /health` domain keys (`sample_cdo`, `sample_manuals`, `documents` by default; `ENABLED_DOMAINS` and `REQUIRE_SCOPE` can leave some out). Unknown or disabled key → `422`. |
+| `message` | yes | The user's latest turn. At most 20,000 characters, see [Size limits](#size-limits). |
+| `history` | no (default `[]`) | Prior turns, `role` restricted to `user`/`assistant`. At most 500 turns and 400,000 characters in total. |
 | `stream` | no (default `true`) | See below. |
 | `scope` | no (default none) | What the end user may see: `{"machines": [serial, ...]}`. See [Request scope](#request-scope). A missing `machines`, one that is not a list of strings, or one longer than 10,000 serials → `422`. |
+
+### Size limits
+
+All the text of a request goes to the LLM, so its size is limited
+(`api/schemas.py`):
+
+| What | Limit | Over it |
+| ---- | ----- | ------- |
+| `message` | 20,000 characters (`MAX_MESSAGE_CHARS`) | `422` |
+| `history` | 500 turns (`MAX_HISTORY_MESSAGES`), 400,000 characters in total (`MAX_HISTORY_CHARS`) | `422` |
+| The whole body | 4 MiB (`MAX_BODY_BYTES`) | `413`, before the token is checked |
+
+The `422` names the field in `detail[].loc`. Nothing is cut short: a client
+that keeps long conversations should drop the oldest turns itself, or ask the
+user to start a new conversation, as the Gradio frontend does.
+
+There is no limit on how many requests a caller may send. Where that matters,
+set one in the proxy in front of the API.
+
+### Showing an answer
+
+`content` is markdown the model wrote from the documents it retrieved. A
+document with planted instructions could make it contain an image, or other
+HTML, whose URL carries part of the conversation to another server as soon as
+it is displayed. A client that renders it must stop that. The Gradio frontend
+sends this header with its page, and removing image links from the text is not
+enough (HTML, SVG and CSS can load a URL too):
+
+```text
+Content-Security-Policy: img-src 'self' data: blob:; media-src 'self' data: blob:
+```
 
 ### Request scope
 
@@ -167,8 +200,10 @@ Without `scope`, `REQUIRE_SCOPE` decides:
 | `false` (default) | No machine restriction: the whole library, as before `scope` existed. |
 | `true` | Treated as `"machines": []`: no documents. |
 
-The other domains (`sample_cdo`, `sample_manuals`) ignore `scope`. The scope
-can only be trusted when the backend is reachable by trusted clients alone,
+The other domains (`sample_cdo`, `sample_manuals`) ignore `scope`: whoever may
+call them sees all of their data. With `REQUIRE_SCOPE=true` they are therefore
+served only if `ENABLED_DOMAINS` names them, with a warning at startup. The
+scope can only be trusted when the backend is reachable by trusted clients alone,
 so it belongs with `AUTH_MODE=jwt` in production.
 
 ### `stream: true` (default) — SSE
@@ -318,7 +353,7 @@ print(json.dumps(create_app().openapi(), indent=2))
 ```
 
 Or, with the backend actually running (`uv run sme-chatbot-api` or
-`docker compose up chatbot-api`), fetch it directly:
+`docker compose up chatbot-api`) in `dev` mode, fetch it directly:
 
 ```bash
 curl -s http://localhost:8000/openapi.json | jq .

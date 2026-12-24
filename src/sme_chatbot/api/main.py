@@ -21,7 +21,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from sme_chatbot import config
 from sme_chatbot.api.auth import get_identity
-from sme_chatbot.api.schemas import ChatRequest, ChatResponse, ChatScope
+from sme_chatbot.api.schemas import MAX_BODY_BYTES, ChatRequest, ChatResponse, ChatScope
 from sme_chatbot.api.schemas import Citation as CitationSchema
 from sme_chatbot.api.streaming import error_sse, event_to_sse
 from sme_chatbot.core.chat import stream_chat
@@ -135,7 +135,7 @@ def create_app() -> FastAPI:
         config.AUTH_MODE, config.JWT_TENANT_ID, config.JWT_AUDIENCE, config.JWT_REQUIRED_ROLE
     )
     # Same for ENABLED_DOMAINS: checked and applied here, not when core.domains is imported.
-    apply_enabled_domains(config.ENABLED_DOMAINS)
+    apply_enabled_domains(config.ENABLED_DOMAINS, require_scope=config.REQUIRE_SCOPE)
     if _telemetry_enabled():
         # Imported only here: with both flags off no OpenTelemetry SDK module is loaded.
         from sme_chatbot.telemetry.setup import setup_telemetry
@@ -146,6 +146,11 @@ def create_app() -> FastAPI:
         title="SME Chatbot API",
         version=config.APP_VERSION,
         lifespan=_lifespan,
+        # The schema and the pages built on it (/docs, /redoc) take no token, so they are
+        # served in dev mode only. create_app().openapi() works in every mode.
+        openapi_url="/openapi.json" if config.AUTH_MODE == "dev" else None,
+        # A larger body gets a 413 without being read to the end.
+        max_body_size=MAX_BODY_BYTES,
         # FastAPI's own OpenTelemetry instrumentation turns on by itself once a global meter
         # or logger provider is installed (OTEL_*_ENABLED). Its HTTP metrics label
         # server.address from the client's Host header (unbounded), and its logs export
@@ -452,10 +457,10 @@ def _collect_response(
 
 
 def cli() -> None:
-    """Entry point for the ``sme-chatbot-api`` script — runs uvicorn on :8000."""
+    """Entry point for the ``sme-chatbot-api`` script — runs uvicorn on ``API_HOST``:8000."""
     import uvicorn
 
-    uvicorn.run(create_app(), host="0.0.0.0", port=8000, log_level=config.LOG_LEVEL.lower())
+    uvicorn.run(create_app(), host=config.API_HOST, port=8000, log_level=config.LOG_LEVEL.lower())
 
 
 if __name__ == "__main__":

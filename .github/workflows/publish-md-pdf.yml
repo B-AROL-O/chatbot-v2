@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Determine markdown files
         id: files
@@ -53,7 +53,7 @@ jobs:
 
       - name: Convert Markdown to PDF
         if: steps.files.outputs.files != ''
-        uses: B-AROL-O/publish-md-pdf@main
+        uses: B-AROL-O/publish-md-pdf@bd1a14084de1280f2474a7250913ba3fac88d0a7 # v2.6.1
         with:
           files: ${{ steps.files.outputs.files }}
           output-dir: ./pdf-output
@@ -61,7 +61,7 @@ jobs:
 
       - name: Upload PDFs as artifact
         if: always() && steps.files.outputs.files != ''
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: generated-pdfs
           path: pdf-output/

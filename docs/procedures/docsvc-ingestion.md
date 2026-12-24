@@ -49,15 +49,69 @@ uv run sme-ingest-docsvc --limit 5             # populate data/chroma_docsvc_db
 uv run sme-ingest-docsvc                       # full run, no limit
 ```
 
-For each document: skip if `deleted`, skip unsupported extensions, skip if
-already ingested (probed via the first chunk's deterministic ID), else
-download → parse → chunk → embed → write, then delete any chunks left over
-from a prior version of the same document (`document_id` match,
-`version_id` mismatch). Re-running is idempotent — already-ingested documents
-add 0 chunks.
+For each document: remove its chunks if it is marked `deleted`, skip
+unsupported extensions, bring its metadata up to date if it is already
+indexed, and skip the rest if this version is (probed via the first chunk's
+deterministic ID). Else download → parse → chunk → embed → write, then delete
+any chunks left over from a prior version of the same document (`document_id`
+match, `version_id` mismatch). Re-running is idempotent — already-ingested
+documents add 0 chunks.
+
+**Run it regularly, without filters.** The chunks carry a copy of the keys that
+decide who may see a document, so a change in DocumentService counts only after
+a run that lists the document:
+
+- **Moved to another machine, renamed or re-tagged:** the metadata of its chunks
+  is updated in the collection and the keyword index, without a download
+  (`refreshed` in the summary). With `--tag serial:<old>`, a document that has
+  left that machine is not listed, so its chunks keep the old serial.
+- **Deleted:** removed when DocumentService lists it with `deleted: true`
+  (`removed` in the summary). A document it no longer lists at all is removed
+  only by [`--prune`](#removing-deleted-documents---prune).
+
+A document's machine (`serial`) is taken from its tags only. The same key in its
+`metadata` object is ignored, with a warning when the two differ.
+
+**Logs hold no download links.** Files are downloaded from short-lived signed
+URLs, which work for whoever has them. They are never logged, at any
+`LOG_LEVEL`: a failed download shows the document and the HTTP status only.
 
 Useful filters: `--category`, `--source`, `--tag key:value`, `--page-size`
 (listing page size, default 50, capped at 100 server-side).
+
+---
+
+## Removing deleted documents: `--prune`
+
+A normal run adds, updates, and removes what DocumentService marks deleted. To
+also remove the documents it no longer lists:
+
+```bash
+uv run sme-ingest-docsvc --prune --dry-run   # list what would be removed
+uv run sme-ingest-docsvc --prune
+```
+
+`--prune` does a normal run, then takes each indexed document that was not in
+the listing and looks it up by its id. It is removed, from the collection and
+from the keyword index, only if DocumentService does not have it (`404` or
+`410`) or marks it deleted. Otherwise it is kept, with a warning that gives the
+reason: the listing is read page by page, so a document can be missed when
+others are deleted meanwhile. S3 documents are never touched: `sme-ingest-s3`
+has [its own `--prune`](s3-ingestion.md#removing-deleted-objects---prune).
+
+Some cases are refused, before anything is written:
+
+- **With `--limit`, `--category`, `--source` or `--tag`:** exit 2, because a
+  partial listing would make live documents look deleted. The same goes for
+  `--backfill-tags` and `--build-lexical-index`, which are not normal runs.
+- **After a failed listing:** exit 1.
+- **When the listing has none of the indexed documents:** exit 2, in case it is
+  empty by mistake or `DOCSVC_BASE_URL` points at another DocumentService. If
+  they were all deleted on purpose, pass `--allow-empty-prune`.
+
+The index does not record which DocumentService a document came from. If one
+collection holds documents of two of them, `--prune` against one removes the
+documents of the other: do not use it there.
 
 ---
 
@@ -83,7 +137,8 @@ What it does and doesn't do, per document DTO:
   ingestion for it instead).
 - **Skips documents already fully tagged.** If every `tags`-derived key for
   a document already exists in its stored chunk metadata, there's nothing new
-  to add.
+  to add. A key whose value has changed is left as it is: a normal run
+  updates it.
 - **Refuses to patch across a version mismatch.** If any stored chunk's
   `version_id` differs from the DTO's current `version_id` (e.g. an earlier
   run was interrupted mid stale-version-delete), the document is reported as
@@ -101,8 +156,9 @@ ingestion mode to scope a backfill run — for example, to backfill only
 documents in one category first and check the run summary before continuing.
 
 The run summary distinguishes `patched` / `skipped` / `version_mismatch` /
-`failed` counts (normal-mode runs report `added` / `skipped` / `failed`
-instead — there's no `patched` or `version_mismatch` outcome in that mode).
+`failed` counts (normal-mode runs report `added` / `refreshed` / `removed` /
+`skipped` / `failed` / `pruned` instead — there's no `patched` or
+`version_mismatch` outcome in that mode).
 
 ---
 
@@ -125,7 +181,8 @@ uv run sme-ingest-docsvc --build-lexical-index
 - **Builds aside, then swaps.** It writes `lexical_fts.sqlite3.building` and
   renames it into place, so a running API keeps its old index until restarted.
 - **Kept current by normal ingestion.** Once the file exists, every document
-  ingested afterwards is added to it (and its stale versions removed), so a
+  ingested afterwards is added to it (and its stale versions removed), and
+  metadata updates and removals reach it too, so a
   rebuild is only needed after `--backfill-tags` (the index copies `serial`,
   `language`, … for pre-filtering) or if the file is lost.
 - **Access control is unaffected.** The index is a recall aid only: every

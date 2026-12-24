@@ -182,12 +182,18 @@ Docker host and not from the network. To reach them from another machine, set
 authenticating proxy in front: in dev mode the API answers anyone with every
 document and the whole CDO database, and the Gradio UI has no login.
 
+Inside its container the API listens on every interface (`API_HOST=0.0.0.0`,
+set by the image and by `docker-compose.yml`), or the published port would not
+reach it. Run without Docker, `sme-chatbot-api` listens on `127.0.0.1` unless
+`API_HOST` says otherwise.
+
 ---
 
 ## Environment variables
 
-All variables from `.env` are forwarded to the containers. Key ones (full
-reference: `.env.example`):
+`chatbot-api` gets every variable in `.env`. `chatbot-gradio` gets only the ones
+listed for it in `docker-compose.yml`, none of them a secret; add a line there if
+the frontend needs another. Key ones (full reference: `.env.example`):
 
 | Variable | Purpose |
 | --- | --- |
@@ -197,8 +203,8 @@ reference: `.env.example`):
 | `LLM_API` | `chat_completions` (default; `/v1/chat/completions`, needed for Ollama) or `responses` (`/v1/responses`, Azure OpenAI only). Set `responses` if Azure rejects tool calls with "Function tools with reasoning_effort are not supported ... in /v1/chat/completions". `LLM_SEED` is not sent on `responses` |
 | `AUTH_MODE` | `dev` (default, no token, a warning at startup) or `jwt` (Entra ID bearer) — backend auth. Any other value stops the API at startup. With `jwt`, `JWT_AUDIENCE` (one or more comma-separated values) and `JWT_TENANT_ID` (the tenant's GUID) must be set, or the API does not start |
 | `JWT_REQUIRED_ROLE` | jwt mode only. An app role the token's `roles` claim must contain; a valid token without it gets `403`. Empty (default) checks no role and logs a warning at startup: any app or user of the tenant that obtains a token for `JWT_AUDIENCE` is accepted. Set it to the role granted to the API's one client. A placeholder (`changeme`) stops the API at startup |
-| `REQUIRE_SCOPE` | `false` (default) or `true`. When `true`, a `POST /chat/message` without a `scope` sees no documents in the documents domain, instead of the whole library. Turn it on where a trusted client always sends the user's machines; leave it off for the Gradio frontend and the eval runner, which send no scope. See `docs/procedures/api-reference.md` |
-| `ENABLED_DOMAINS` | Comma-separated domain keys to serve. Empty (default) serves all of them, the sample domains included. A left-out domain is missing from `GET /health` and gets `422` on `POST /chat/message`; its store is not warmed. A key that names no domain stops the API at startup. **Set it wherever real users are**, to the documents domain's key alone: the `DOCUMENTS_DOMAIN_KEY` value, `documents` by default. The sample domains expose order data. `chatbot-gradio` reads it too, from the same `.env`, so its fallback list (used when `/health` can't be reached at startup) offers only served domains |
+| `REQUIRE_SCOPE` | `false` (default) or `true`. When `true`, a `POST /chat/message` without a `scope` sees no documents in the documents domain, instead of the whole library. Turn it on where a trusted client always sends the user's machines; leave it off for the Gradio frontend and the eval runner, which send no scope. `true` also stops serving the sample domains, which ignore the scope, unless `ENABLED_DOMAINS` names them. See `docs/procedures/api-reference.md` |
+| `ENABLED_DOMAINS` | Comma-separated domain keys to serve. Empty (default) serves all of them, the sample domains included, or only the documents domain when `REQUIRE_SCOPE=true`. A left-out domain is missing from `GET /health` and gets `422` on `POST /chat/message`; its store is not warmed. A key that names no domain stops the API at startup. **Set it wherever real users are**, to the documents domain's key alone: the `DOCUMENTS_DOMAIN_KEY` value, `documents` by default. The sample domains expose order data. `chatbot-gradio` reads it too, from the same `.env`, so its fallback list (used when `/health` can't be reached at startup) offers only served domains |
 | `CHATBOT_API_URL` | Set automatically for `chatbot-gradio` in `docker-compose.yml` |
 | `GRADIO_TITLE` | Page heading of the Gradio frontend, also used as the backend's name in its description line. Default `SME Chatbot`; blank means the default. Read at startup |
 | `RETRIEVAL_WARMUP` | `off` (default), `on` or `full` — load the retrieval stores at startup instead of on the first request; see below |
@@ -526,8 +532,8 @@ Traces are not shipped yet (#23).
    INGEST_PASSWORD=<the password you were given>
    ```
 
-   `.env` is also the `env_file` of the chatbot containers, so the ingest
-   password is visible in their environment too. It can only write logs,
+   `.env` is also the `env_file` of the `chatbot-api` container, so the ingest
+   password is visible in its environment too. It can only write logs,
    never read them.
 
 ### Start and verify

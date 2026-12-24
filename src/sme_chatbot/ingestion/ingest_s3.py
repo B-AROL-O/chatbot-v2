@@ -11,8 +11,9 @@ Per object (business rules BR-1..BR-12 of issue #49):
   stable, never a DocumentService UUID, and safe inside chunk ids;
   ``version_id`` is the S3 ``VersionId`` on a versioned bucket, else the ETag;
 - an object whose ``(document_id, version_id)`` is indexed already is skipped
-  without a download; a changed one is re-indexed and its other versions'
-  chunks deleted (the shared ``pipeline.index_document``);
+  without a download, once its metadata is up to date (on an unversioned bucket
+  new user metadata leaves the ETag as it was); a changed one is re-indexed and
+  its other versions' chunks deleted (the shared ``pipeline.index_document``);
 - the download is pinned to the version just read, so a file replaced
   mid-run is skipped and picked up next time, never half old, half new;
 - ``serial``/``category``/``customer``/``language`` come from the object's
@@ -83,7 +84,7 @@ _PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 # Identity and metadata
 # ---------------------------------------------------------------------------
 def document_id_for(bucket: str, key: str) -> str:
-    return "s3-" + hashlib.sha256(f"{bucket}/{key}".encode()).hexdigest()[:32]
+    return pipeline.S3_DOCUMENT_ID_PREFIX + hashlib.sha256(f"{bucket}/{key}".encode()).hexdigest()[:32]
 
 
 def _version_tag(version_id: str) -> str:
@@ -213,6 +214,9 @@ class RunOptions:
     source_label: str
     max_bytes: int
     dry_run: bool = False
+    # Off when the run lists another prefix than S3_PREFIX: file names and path keys are
+    # relative to the prefix, so the run would relabel documents indexed under S3_PREFIX.
+    refresh: bool = True
 
 
 def _warn_too_large(rel_key: str, size: int | None, max_bytes: int) -> None:
@@ -223,12 +227,8 @@ def _warn_too_large(rel_key: str, size: int | None, max_bytes: int) -> None:
         logger.warning("Skipping %s: %.1f MB exceeds S3_MAX_OBJECT_MB=%d", rel_key, size / 1024 / 1024, limit_mb)
 
 
-def _has_chunks(collection, where: dict) -> bool:
-    return bool(collection.get(where=where, limit=1, include=[]).get("ids"))
-
-
 def process_object(obj: S3Object, *, source: S3Source, collection, options: RunOptions, lexical=None) -> str:
-    """Index one listed object. Returns ``added``, ``updated``, ``skipped`` or ``failed``."""
+    """Index one listed object. Returns ``added``, ``updated``, ``refreshed``, ``skipped`` or ``failed``."""
     rel_key = relative_key(obj.key, options.prefix)
     extension = Path(obj.key).suffix.lstrip(".").lower()
     if extension not in SUPPORTED_EXTENSIONS:
@@ -265,10 +265,42 @@ def process_object(obj: S3Object, *, source: S3Source, collection, options: RunO
     if options.pattern is not None and not business_keys:
         logger.warning("%s: no user metadata and the key does not match S3_KEY_PATTERN", rel_key)
 
-    if _has_chunks(collection, {"$and": [{"document_id": document_id}, {"version_id": head.version}]}):
+    base = _base_metadata(
+        bucket=options.bucket,
+        key=obj.key,
+        rel_key=rel_key,
+        document_id=document_id,
+        head=head,
+        business_keys=business_keys,
+        source_label=options.source_label,
+    )
+    current = pipeline.first_chunk(
+        collection, where={"$and": [{"document_id": document_id}, {"version_id": head.version}]}
+    )
+    # Also when only an older version is indexed: it stays searchable until the new one is written.
+    indexed = current or pipeline.first_chunk(collection, where={"document_id": document_id})
+    is_update = indexed is not None
+    refreshed = False
+    if indexed is not None and options.refresh:
+        try:
+            refreshed = pipeline.refresh_metadata(
+                collection,
+                document_id=document_id,
+                chunk=indexed,
+                expected=base,
+                batch_size=ADD_BATCH_SIZE,
+                display_name=rel_key,
+                dry_run=options.dry_run,
+                lexical=lexical,
+            )
+        except Exception as exc:
+            logger.warning("Failed to refresh the metadata of %s: %s", rel_key, exc)
+            return "failed"
+    if current is not None:
+        if refreshed:
+            return "skipped" if options.dry_run else "refreshed"
         logger.info("Skipping %s: already ingested", rel_key)
         return "skipped"
-    is_update = _has_chunks(collection, {"document_id": document_id})
 
     if options.dry_run:
         logger.info(
@@ -294,15 +326,6 @@ def process_object(obj: S3Object, *, source: S3Source, collection, options: RunO
         logger.warning("Failed to download/parse %s: %s", rel_key, exc)
         return "failed"
 
-    base = _base_metadata(
-        bucket=options.bucket,
-        key=obj.key,
-        rel_key=rel_key,
-        document_id=document_id,
-        head=head,
-        business_keys=business_keys,
-        source_label=options.source_label,
-    )
     ids: list[str] = []
     documents: list[str] = []
     metadatas: list[dict[str, Any]] = []
@@ -354,8 +377,11 @@ def indexed_objects(collection, *, bucket: str, prefix: str, source_label: str) 
         metadatas = page.get("metadatas") or []
         for meta in metadatas:
             key = str((meta or {}).get("s3_key") or "")
-            if key.startswith(prefix):
-                found[str(meta["document_id"])] = key
+            document_id = str((meta or {}).get("document_id") or "")
+            # The id too: a DocumentService chunk indexed when its metadata could still set
+            # these keys must not be pruned as an S3 one.
+            if key.startswith(prefix) and document_id.startswith(pipeline.S3_DOCUMENT_ID_PREFIX):
+                found[document_id] = key
         if len(metadatas) < PRUNE_PAGE_SIZE:
             return found
         offset += PRUNE_PAGE_SIZE
@@ -447,6 +473,7 @@ def main(argv: list[str] | None = None) -> int:
         source_label=config.S3_SOURCE_LABEL,
         max_bytes=config.S3_MAX_OBJECT_MB * 1024 * 1024,
         dry_run=args.dry_run,
+        refresh=settings.prefix == config.S3_PREFIX,
     )
     source = S3Source(settings)
 
@@ -460,7 +487,7 @@ def main(argv: list[str] | None = None) -> int:
 
         lexical = LexicalIndex(config.LEXICAL_INDEX_PATH)
 
-    counts = {"added": 0, "updated": 0, "skipped": 0, "failed": 0, "pruned": 0}
+    counts = {"added": 0, "updated": 0, "refreshed": 0, "skipped": 0, "failed": 0, "pruned": 0}
     listed: set[str] = set()
     try:
         try:
@@ -499,9 +526,10 @@ def main(argv: list[str] | None = None) -> int:
             lexical.close()
 
     logger.info(
-        "Done. %d added, %d updated, %d skipped, %d failed, %d %s, collection size: %d",
+        "Done. %d added, %d updated, %d refreshed, %d skipped, %d failed, %d %s, collection size: %d",
         counts["added"],
         counts["updated"],
+        counts["refreshed"],
         counts["skipped"],
         counts["failed"],
         counts["pruned"],

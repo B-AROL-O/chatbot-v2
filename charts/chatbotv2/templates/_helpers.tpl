@@ -111,6 +111,10 @@ Included once, from the ConfigMap template.
 {{- if and .Values.gradio.enabled (eq $authMode "jwt") }}
 {{- fail "gradio.enabled with config.AUTH_MODE=jwt: the Gradio frontend sends no bearer token, so every chat would get a 401. Set gradio.enabled: false and use your own client, or use AUTH_MODE=dev with the frontend kept internal" }}
 {{- end }}
+{{- $apiServiceType := .Values.api.service.type | default "ClusterIP" }}
+{{- if and (ne $apiServiceType "ClusterIP") (ne $authMode "jwt") }}
+{{- fail (printf "api.service.type=%s makes the api reachable from outside the cluster, but config.AUTH_MODE is %q: that mode trusts every caller. Set AUTH_MODE=jwt to expose the api, or use ClusterIP" $apiServiceType $authMode) }}
+{{- end }}
 {{- if gt (int .Values.api.replicaCount) 1 }}
 {{- if not .Values.persistence.enabled }}
 {{- fail "api.replicaCount > 1 needs persistence.enabled: with an emptyDir each replica would have its own, empty, data" }}

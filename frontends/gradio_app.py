@@ -5,7 +5,7 @@ HTTP, per the frozen contract in
 ``docs/specs/2026-07-02-backend-split-and-docsvc-ingestion-plan.md`` §4.1.
 Deliberately has **no imports from ``sme_chatbot``** — this file dogfoods
 the exact same contract the future .NET portal proxy will consume. Only
-stdlib, ``httpx`` and ``gradio`` are used.
+stdlib, ``httpx``, ``gradio`` and the ``starlette`` it runs on are used.
 
 Run standalone with the backend already up (``uv run sme-chatbot-api``):
 
@@ -21,6 +21,8 @@ from collections.abc import Iterable, Iterator
 
 import gradio as gr
 import httpx
+from starlette.datastructures import MutableHeaders
+from starlette.middleware import Middleware
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper())
 logger = logging.getLogger(__name__)
@@ -46,8 +48,8 @@ def fallback_domains(enabled: str | None, documents_key: str | None) -> list[str
     """The domains to offer when ``GET /health`` can't say: the backend's own settings.
 
     ``enabled`` and ``documents_key`` are ``ENABLED_DOMAINS`` and ``DOCUMENTS_DOMAIN_KEY``, which
-    this frontend reads from the same environment as the backend (docker-compose passes both
-    containers the same ``.env``). Without them, every domain the backend registers by default.
+    this frontend reads from its own environment (docker-compose passes both containers the
+    values in ``.env``). Without them, every domain the backend registers by default.
     So a deployment that serves only the documents domain never defaults to a domain the
     backend answers with 422.
     """
@@ -77,6 +79,28 @@ _NO_ANSWER_MESSAGE = (
     "Le fonti consultate sono elencate qui sotto; prova a riformulare la "
     "domanda o a indicare il numero di matricola della macchina."
 )
+
+
+_MESSAGE_TOO_LONG = "⚠️ La domanda è troppo lunga. Accorciala e riprova."
+_CONVERSATION_TOO_LONG = "⚠️ La conversazione è diventata troppo lunga. Iniziane una nuova per continuare."
+
+
+def _too_long_message(status_code: int, body: bytes) -> str | None:
+    """What to tell the user when the backend refused a request for its size, else ``None``.
+
+    ``413`` is the whole request; a ``422`` names the field that broke its rule.
+    """
+    if status_code == 413:
+        return _CONVERSATION_TOO_LONG
+    if status_code != 422:
+        return None
+    try:
+        fields = {error["loc"][1] for error in json.loads(body)["detail"]}
+    except (ValueError, LookupError, TypeError):  # another 422, e.g. an unknown domain
+        return None
+    if "message" in fields:
+        return _MESSAGE_TOO_LONG
+    return _CONVERSATION_TOO_LONG if "history" in fields else None
 
 
 def _friendly_backend_down_message(api_url: str) -> str:
@@ -336,7 +360,7 @@ def stream_chat_response(
             if response.status_code != 200:
                 body = response.read()
                 logger.warning("Backend returned HTTP %s: %r", response.status_code, body[:500])
-                yield _friendly_backend_down_message(api_url)
+                yield _too_long_message(response.status_code, body) or _friendly_backend_down_message(api_url)
                 return
 
             for event, data in _parse_sse_stream(response.iter_lines()):
@@ -423,9 +447,40 @@ def build_app(api_url: str = CHATBOT_API_URL, title: str = GRADIO_TITLE) -> gr.B
     return demo
 
 
+# Answers are rendered as markdown and HTML, and the model writes them from retrieved documents.
+# A document with planted instructions could make it emit an image whose URL carries the
+# conversation, which the browser would send by loading it. So the browser may load images,
+# audio and video from this server only. Links still work: they need a click.
+CONTENT_SECURITY_POLICY = "img-src 'self' data: blob:; media-src 'self' data: blob:"
+
+
+class ContentSecurityPolicyMiddleware:
+    """Adds ``CONTENT_SECURITY_POLICY`` to every HTTP response, without buffering streamed ones."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        async def send_with_policy(message):
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
+            await send(message)
+
+        await self.app(scope, receive, send_with_policy if scope["type"] == "http" else send)
+
+
+def launch_options() -> dict:
+    """Arguments of ``launch()``. No SSR: its Node server would serve the page without the policy."""
+    return {
+        "share": CHATBOT_SHARE,
+        "ssr_mode": False,
+        "app_kwargs": {"middleware": [Middleware(ContentSecurityPolicyMiddleware)]},
+    }
+
+
 if __name__ == "__main__":
     app = build_app()
     app.queue()
     if CHATBOT_SHARE:
         logger.info("CHATBOT_SHARE is set - launching with a public gradio.live share link")
-    app.launch(share=CHATBOT_SHARE)
+    app.launch(**launch_options())

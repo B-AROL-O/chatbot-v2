@@ -34,5 +34,11 @@ narrow but never widen what identity permits; an empty permitted set matches not
   `AUTH_MODE=jwt` the claim→scope mapping is currently a stub returning an
   unrestricted identity, so real enforcement waits on that mapping (the planned
   machine-docs work must define how business groups map into `scopes`).
+- The chunks hold a copy of the business keys, so a change at the source counts only once
+  ingestion has run. Every run therefore compares the keys of each document it lists and
+  updates those that differ, even when the content is already indexed.
+- Whoever can set a key that the filter reads decides who sees the document. Such a key has
+  one source: `serial` comes from a DocumentService document's `tags`, never from its
+  `metadata`, and neither can set a key the pipeline writes itself.
 - ChromaDB metadata values are scalars only, so scoping dimensions must be expressible
   as flat key/value pairs.

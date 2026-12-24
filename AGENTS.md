@@ -97,23 +97,23 @@ Runtime — answering a chat message
 
 | Path | Purpose |
 | ------ | --------- |
-| `src/sme_chatbot/api/main.py` | FastAPI app factory: `GET /health`, `GET /config`, `POST /chat/message` (SSE). Entry point `sme-chatbot-api` runs it on `:8000`. |
+| `src/sme_chatbot/api/main.py` | FastAPI app factory: `GET /health`, `GET /config`, `POST /chat/message` (SSE). Entry point `sme-chatbot-api` runs it on `API_HOST`:8000 (loopback by default; the Docker image sets `0.0.0.0`). Request size limits are in `api/schemas.py` |
 | `src/sme_chatbot/api/auth.py` | `get_identity` dependency: `AUTH_MODE=dev` (optional `X-User-Id` header) or `jwt` (Entra ID bearer token, JWKS fetched lazily). Tools only ever see the resulting `RequestIdentity` |
 | `src/sme_chatbot/core/chat.py` | Framework-agnostic streaming chat loop (`stream_chat`), ported from the old `make_chat_fn`. **Do not change the loop logic without understanding tool call accumulation.** |
 | `src/sme_chatbot/core/llm_api.py` | `LLM_API` switch: `chat_completions` (default) or `responses`. Adapts the `/v1/responses` stream into chat-completions-shaped chunks so `stream_chat`'s loop is the same on both |
 | `src/sme_chatbot/core/domains.py` | `DomainConfig` registry — system prompt + tool definitions per domain (`sample_cdo`, `sample_manuals`, `documents`) |
 | `src/sme_chatbot/config.py` | Single source of truth for env vars — mirrors `.env.example` |
-| `frontends/gradio_app.py` | Thin Gradio HTTP/SSE client of the backend — no imports from `sme_chatbot`, HTTP only |
-| `src/sme_chatbot/tools/cdo_sql.py` | Read-only SQL executor: sanitizes input (only `SELECT`/`WITH`, blocks writes), opens SQLite in read-only mode, caps at 200 rows |
+| `frontends/gradio_app.py` | Thin Gradio HTTP/SSE client of the backend — no imports from `sme_chatbot`, HTTP only. Its `Content-Security-Policy` keeps an answer from loading images or media from other servers: launch it through `launch_options()` |
+| `src/sme_chatbot/tools/cdo_sql.py` | Read-only SQL executor: sanitizes input (only `SELECT`/`WITH`, blocks writes), opens SQLite in read-only mode, caps at 200 rows; stops a query after `MAX_QUERY_SECONDS` and limits value and result size (ADR-0002) |
 | `src/sme_chatbot/tools/cdo_rag.py` | Chroma semantic search: lazy-loaded embedding model + persistent collection |
 | `src/sme_chatbot/tools/manuals_rag.py` | Manual-specific RAG tool (separate Chroma collection) |
 | `src/sme_chatbot/tools/docsvc_rag.py` | `search_documents` (hybrid dense + BM25, RRF-fused) and `read_pages` over the DocumentService collection, with `access_filter.py`-built identity/scope filters; `resolve_serial` scopes a conversation to the matricola it names |
 | `src/sme_chatbot/tools/lexical_index.py` | SQLite FTS5 keyword index over the same chunk ids (`sme-ingest-docsvc --build-lexical-index`). A recall aid only: hits are re-fetched from Chroma under the caller's `where`, which stays the access gate |
 | `src/sme_chatbot/clients/docsvc.py` | DocumentService REST client (MSAL client-credentials, paging, presigned download) |
-| `src/sme_chatbot/ingestion/ingest_docsvc.py` | DocumentService → ChromaDB ingestion pipeline; CLI entry point `sme-ingest-docsvc` |
+| `src/sme_chatbot/ingestion/ingest_docsvc.py` | DocumentService → ChromaDB ingestion pipeline; CLI entry point `sme-ingest-docsvc`; `--prune` removes documents no longer in DocumentService, each confirmed by id |
 | `src/sme_chatbot/ingestion/ingest_s3.py` | S3-compatible bucket → the same collection (`source = S3_SOURCE_LABEL`); CLI `sme-ingest-s3`. Business keys from `x-amz-meta-*`, else `S3_KEY_PATTERN`; `--prune` removes vanished objects only after a complete listing. See `docs/procedures/s3-ingestion.md` and ADR-0006 |
 | `src/sme_chatbot/clients/s3.py` | Read-only S3 client (`ListObjectsV2`/`HeadObject`/`GetObject`); downloads pinned to the listed version with `IfMatch`/`VersionId`; boto3 imported on first use |
-| `src/sme_chatbot/ingestion/pipeline.py` | Write step shared by both ingestors: embed, add, stale-version delete, lexical-index sync |
+| `src/sme_chatbot/ingestion/pipeline.py` | Write step shared by both ingestors: embed, add, stale-version delete, lexical-index sync; `refresh_metadata` brings an indexed document's access keys in line with its source on every run |
 | `src/sme_chatbot/eval/` | Automated eval runner over `$EVAL_DATASETS_DIR/*-domande.csv`; CLI entry point `sme-chatbot-eval`. Pure scorers in `scoring.py` (no HTTP/Langfuse coupling, so a Langfuse harness can import them); run records land in `$EVAL_RESULTS_DIR`. Both default to a checkout of the private eval-data repo at `data/eval/` — the golden sets and run records are deployment data and are not in this repo. See `docs/procedures/running-evals.md`. `sme-chatbot-eval-retrieval` (`eval/retrieval.py`) ranks the gold page per question with no LLM, for retrieval changes. `sme-chatbot-eval-trend` (`eval/trend.py`) charts verdict shares and latency across all committed runs as one HTML page |
 | `src/sme_chatbot/telemetry/setup.py` | Installs the global OTel meter/logger providers when `OTEL_METRICS_ENABLED` / `OTEL_LOGS_ENABLED` is on (never the tracer provider: that is Langfuse's). Imported only inside that branch of `create_app`, so with both off no SDK module loads. Exporter class by `OTEL_EXPORTER_OTLP_*PROTOCOL`; everything else from the standard `OTEL_*` env. Shutdown is bounded (`SHUTDOWN_TIMEOUT_S`) so a dead collector can't hold up a restart. Logs: the OTLP handler (from `opentelemetry-instrumentation-logging`) goes on root and, while they don't propagate, on `uvicorn` / `uvicorn.access` (re-attached at lifespan startup, after uvicorn's logging config); OpenTelemetry's own records never go to OTLP, and on stdout each exporter's warnings are rate-limited to one per 10 min |
 | `src/sme_chatbot/telemetry/recorder.py` | What `stream_chat` (per LLM call and tool call, through `_TurnTimer`) and `api/main.py` (per request, with its outcome) report for metrics. `NullRecorder` (default, imports nothing) or `OtelRecorder` (only with `OTEL_METRICS_ENABLED`). Builds every label, checked against `names.py`'s allowlist; a model-invented tool name becomes `unknown`; a recording failure is logged once and never fails a chat |
@@ -225,6 +225,9 @@ uvx ruff check .          # same config CI uses; add --fix for the autofixable o
 That file also records *why* each rule group is on and why `BLE001` is
 deliberately off. Change the rule set there, not per-file with `# noqa` —
 `RUF100` is enabled, so a `noqa` that suppresses nothing is itself an error.
+
+In the workflows, pin every action to a commit SHA with its version in a
+comment (`uses: actions/checkout@<sha> # v7.0.1`); Dependabot updates both.
 
 To reproduce the non-Python linters (markdown, shellcheck, JSON, hadolint,
 actionlint, gitleaks), run the pinned image over a clean checkout:

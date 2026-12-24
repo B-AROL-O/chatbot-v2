@@ -26,6 +26,10 @@ services:
     # with AUTH_MODE=jwt or behind an authenticating proxy.
     ports:
       - "${CHATBOT_BIND_ADDRESS:-127.0.0.1}:8000:8000"
+    environment:
+      # Inside the container. Set here so that an API_HOST in .env, meant for a
+      # native run, cannot make the published port unreachable.
+      - API_HOST=0.0.0.0
     env_file:
       - path: .env
         required: false
@@ -56,9 +60,18 @@ services:
       - CHATBOT_API_URL=http://chatbot-api:8000
       - GRADIO_SERVER_NAME=0.0.0.0
       - GRADIO_SERVER_PORT=7860
-    env_file:
-      - path: .env
-        required: false
+      # The rest comes from .env (a shell variable of the same name wins), and
+      # stays unset when it is not there. Listed one by one instead of with
+      # env_file, which would give this container every secret in .env: the
+      # frontend needs none. Add a line here for any other setting it needs.
+      - CHATBOT_SHARE
+      - DOCUMENTS_DOMAIN_KEY
+      - ENABLED_DOMAINS
+      - GRADIO_ANALYTICS_ENABLED
+      - GRADIO_ROOT_PATH
+      - GRADIO_TITLE
+      - GRADIO_USER_ID
+      - LOG_LEVEL
     # The image's HEALTHCHECK probes the backend on :8000, which this
     # container doesn't serve: probe Gradio's own :7860 instead. GET /config
     # is served by Gradio itself and answers even while the backend is down,

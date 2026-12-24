@@ -30,6 +30,14 @@ Open the chat UI on http://localhost:7860 with:
 Reach the API on http://localhost:8000 with:
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "chatbotv2.fullname" . }}-api 8000:{{ .Values.api.service.port }}
 {{- end }}
+{{- $gradioServiceType := .Values.gradio.service.type | default "ClusterIP" }}
+{{- if and .Values.gradio.enabled (ne $gradioServiceType "ClusterIP") }}
+
+WARNING: gradio.service.type is {{ $gradioServiceType }}, and the Gradio frontend has no login:
+anyone who reaches that Service can query every document. Use ClusterIP with an
+ingress that authenticates, or restrict who can reach it (see the deployment
+guide).
+{{- end }}
 {{- if not .Values.persistence.enabled }}
 
 WARNING: persistence.enabled is false. /app/data is an emptyDir, and every

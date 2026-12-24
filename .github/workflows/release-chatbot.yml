@@ -9,9 +9,10 @@ on:
     tags:
       - 'chatbotv2/v*'
 
+# Read-only by default. Only the jobs that publish get more, so `prepare`, which
+# runs an installer script and the whole test suite, can change nothing here.
 permissions:
-  contents: write     # create/update the Release
-  packages: write     # push to GHCR (ghcr.io)
+  contents: read
 
 env:
   UV_VERSION: "0.11.26"      # keep in lockstep with ci-chatbot.yml (see comment there)
@@ -48,9 +49,10 @@ jobs:
       prerelease: ${{ steps.ver.outputs.prerelease }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0     # full tag history for the monotonic check
+          persist-credentials: false
 
       - name: Validate tag & parse version
         id: ver
@@ -99,6 +101,9 @@ jobs:
   build:
     name: Build & push (${{ matrix.platform }})
     needs: prepare
+    permissions:
+      contents: read
+      packages: write     # push to GHCR (ghcr.io)
     # Pinned — see `prepare`.
     runs-on: ubuntu-24.04
     # The arm64 leg runs under QEMU: ~20 min in ci-chatbot.yml's smoke build.
@@ -111,18 +116,20 @@ jobs:
         platform: [linux/amd64, linux/arm64]
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up QEMU (arm64 emulation)
         if: matrix.platform == 'linux/arm64'
-        uses: docker/setup-qemu-action@v4
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       # ── Push to GHCR (GitHub Container Registry). GHCR is
       # reachable from any github.com repo with no extra registry setup;
-      # GITHUB_TOKEN with `packages: write` (above) is sufficient to push. ──
+      # GITHUB_TOKEN with `packages: write` (on this job) is sufficient to push. ──
       - name: Log in to registry
         env:
           GH_TOKEN: ${{ github.token }}
@@ -165,7 +172,7 @@ jobs:
         run: df -h /
 
       - name: Upload digest
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.ARTIFACT }}
           path: digests/*
@@ -175,13 +182,18 @@ jobs:
   publish:
     name: Tag image & create Release
     needs: [prepare, build]
+    permissions:
+      contents: write     # create/update the Release
+      packages: write     # tag the image on GHCR
     # Pinned — see `prepare`.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       # for scripts/release_notes_image.sh
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Into the runner's temp directory, outside the checkout. The runner
       # sets it for every job; `with:` inputs are not run through a shell,
@@ -189,14 +201,14 @@ jobs:
       # `$RUNNER_TEMP` would create a directory of that name. `run:` steps
       # read the same directory from the RUNNER_TEMP environment variable.
       - name: Download digests
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ${{ runner.temp }}/digests
           pattern: digest-*
           merge-multiple: true
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to registry
         env:

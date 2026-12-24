@@ -46,7 +46,7 @@ import chromadb
 import pymupdf4llm
 
 from sme_chatbot import config
-from sme_chatbot.clients.docsvc import DocSvcAuthError, DocSvcClient, DocSvcNotReady
+from sme_chatbot.clients.docsvc import DocSvcAuthError, DocSvcClient, DocSvcError, DocSvcNotFound, DocSvcNotReady
 from sme_chatbot.ingestion import pipeline
 
 logger = logging.getLogger(__name__)
@@ -233,10 +233,14 @@ _RESERVED_METADATA_KEYS = {
     "page",
     "chunk",
     # Written by sme-ingest-s3, whose --prune selects chunks by them: no
-    # DocumentService tag may claim them.
+    # DocumentService document may claim them.
     "s3_bucket",
     "s3_key",
 }
+
+# The machine a document belongs to decides who may see it (tools/access_filter.py), so it
+# has one source: the document's tags. The same key in its ``metadata`` is ignored.
+_TAG_ONLY_KEYS = {"serial"}
 
 
 def _flatten_tags(raw_tags: Any) -> dict[str, str]:
@@ -283,35 +287,30 @@ def _chunk_id(document_id: str, version_number: int, page: int, chunk_idx: int) 
     return f"{document_id}::v{version_number}::p{page}::c{chunk_idx}"
 
 
-def _build_chunk_metadata(
-    doc: dict[str, Any],
-    *,
-    document_id: str,
-    version_id: str,
-    version_number: int,
-    source: str,
-    category: str,
-    filename: str,
-    page: int,
-    chunk_idx: int,
+def _document_metadata(
+    doc: dict[str, Any], *, document_id: str, version_id: str, version_number: int, filename: str
 ) -> dict[str, Any]:
+    """The metadata every chunk of a document carries; each adds its ``page`` and ``chunk``."""
     metadata: dict[str, Any] = {
         "document_id": document_id,
         "version_id": version_id,
         "version_number": version_number,
-        "source": source,
-        "category": category,
+        "source": doc.get("source") or "",
+        "category": doc.get("category") or "",
         "filename": filename,
-        "page": page,
-        "chunk": chunk_idx,
     }
-    metadata.update(_flatten_scalar_metadata(doc.get("metadata")))
-    # Tags never overwrite a key already present: reserved base keys and
-    # DTO-derived metadata both win over tags in this single pass.
-    for key, value in _flatten_tags(doc.get("tags")).items():
-        if key in _RESERVED_METADATA_KEYS or key in metadata:
-            continue
-        metadata[key] = value
+    tags = _flatten_tags(doc.get("tags"))
+    for key, value in _flatten_scalar_metadata(doc.get("metadata")).items():
+        if key in _TAG_ONLY_KEYS:
+            if value.lower() != tags.get(key):
+                logger.warning("%s: ignoring %r in its metadata, only its tags set it", filename, key)
+        elif key not in _RESERVED_METADATA_KEYS:
+            metadata[key] = value
+    # Tags never overwrite a key already present: DTO-derived metadata wins over
+    # them, and neither may set a reserved key.
+    for key, value in tags.items():
+        if key not in _RESERVED_METADATA_KEYS and key not in metadata:
+            metadata[key] = value
     return metadata
 
 
@@ -329,9 +328,6 @@ def _plan_document(doc: dict[str, Any]) -> tuple[str, str, str]:
     version_id = doc.get("versionId")
     display_name = doc.get("displayName") or document_id or "<unknown>"
 
-    if doc.get("deleted"):
-        raise _DocumentSkipped(f"{display_name}: marked deleted")
-
     if not document_id or not version_id:
         raise _DocumentSkipped(f"{display_name}: missing documentId/versionId")
 
@@ -343,6 +339,58 @@ def _plan_document(doc: dict[str, Any]) -> tuple[str, str, str]:
         raise _DocumentSkipped(f"{display_name}: unsupported extension {extension!r}")
 
     return document_id, version_id, extension
+
+
+def _version_number(doc: dict[str, Any]) -> int:
+    try:
+        return int(doc.get("versionNumber"))
+    except (TypeError, ValueError):
+        return 1
+
+
+def _indexed_version(collection, document_id: str, version_number: int) -> tuple[str, dict[str, Any]] | None:
+    """A chunk of this document version, if it is indexed.
+
+    Page 1, chunk 0 as a rule, looked up by its id; a document whose first page has no text
+    has no such chunk, so any other one counts too.
+    """
+    return pipeline.first_chunk(collection, ids=[_first_chunk_id(document_id, version_number)]) or pipeline.first_chunk(
+        collection, where={"$and": [{"document_id": document_id}, {"version_number": version_number}]}
+    )
+
+
+def _indexed_document(collection, document_id: str) -> tuple[str, dict[str, Any]] | None:
+    """A chunk of this document in any version, if it is indexed."""
+    return pipeline.first_chunk(collection, where={"document_id": document_id})
+
+
+def _remove_deleted(doc: dict[str, Any], *, collection, dry_run: bool, lexical=None) -> str:
+    """Drop what is indexed of a document that DocumentService marks deleted."""
+    document_id = doc["documentId"]
+    display_name = doc.get("displayName") or document_id
+    chunk = _indexed_version(collection, document_id, _version_number(doc)) or _indexed_document(
+        collection, document_id
+    )
+    if chunk is None:
+        logger.info("Skipping document: %s: marked deleted", display_name)
+        return "skipped"
+    if dry_run:
+        logger.info("[dry-run] would remove %s: marked deleted", display_name)
+        return "skipped"
+    try:
+        removed = pipeline.remove_document(
+            collection,
+            document_id=document_id,
+            stored=chunk[1],
+            batch_size=ADD_BATCH_SIZE,
+            display_name=display_name,
+            lexical=lexical,
+        )
+    except Exception as exc:
+        logger.warning("Failed to remove %s: %s", display_name, exc)
+        return "failed"
+    logger.info("%s: marked deleted, removed %d chunks", display_name, removed)
+    return "removed"
 
 
 def _process_document(
@@ -358,8 +406,16 @@ def _process_document(
     ``lexical`` (a ``LexicalIndex``, optional) is kept in step with the
     collection so hybrid search sees new documents without a rebuild.
 
-    Returns one of ``"added"``, ``"skipped"``, ``"failed"``.
+    A document already indexed is not downloaded again, but its metadata is
+    brought up to date first: it decides who may see the document. One marked
+    deleted is removed.
+
+    Returns one of ``"added"``, ``"refreshed"``, ``"removed"``, ``"skipped"``,
+    ``"failed"``.
     """
+    if doc.get("deleted") and doc.get("documentId"):
+        return _remove_deleted(doc, collection=collection, dry_run=dry_run, lexical=lexical)
+
     try:
         document_id, version_id, extension = _plan_document(doc)
     except _DocumentSkipped as exc:
@@ -367,15 +423,34 @@ def _process_document(
         return "skipped"
 
     display_name = doc.get("displayName") or document_id
-    version_number = doc.get("versionNumber")
-    try:
-        version_number = int(version_number)
-    except (TypeError, ValueError):
-        version_number = 1
+    version_number = _version_number(doc)
+    base = _document_metadata(
+        doc, document_id=document_id, version_id=version_id, version_number=version_number, filename=display_name
+    )
 
-    probe_id = _first_chunk_id(document_id, version_number)
-    existing = collection.get(ids=[probe_id])
-    if existing.get("ids"):
+    current = _indexed_version(collection, document_id, version_number)
+    # Also when only an older version is indexed: it stays searchable until the new one is
+    # written, which can take several runs (no download yet, a parse failure).
+    indexed = current or _indexed_document(collection, document_id)
+    refreshed = False
+    if indexed is not None:
+        try:
+            refreshed = pipeline.refresh_metadata(
+                collection,
+                document_id=document_id,
+                chunk=indexed,
+                expected=base,
+                batch_size=ADD_BATCH_SIZE,
+                display_name=display_name,
+                dry_run=dry_run,
+                lexical=lexical,
+            )
+        except Exception as exc:
+            logger.warning("Failed to refresh the metadata of %s: %s", display_name, exc)
+            return "failed"
+    if current is not None:
+        if refreshed:
+            return "skipped" if dry_run else "refreshed"
         logger.info(
             "Skipping %s (document_id=%s v%d): already ingested",
             display_name,
@@ -394,9 +469,6 @@ def _process_document(
             extension,
         )
         return "skipped"
-
-    source = doc.get("source") or ""
-    category = doc.get("category") or ""
 
     try:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -422,19 +494,7 @@ def _process_document(
         for chunk_idx, chunk in enumerate(chunk_text(text)):
             ids.append(_chunk_id(document_id, version_number, page_num, chunk_idx))
             documents.append(chunk)
-            metadatas.append(
-                _build_chunk_metadata(
-                    doc,
-                    document_id=document_id,
-                    version_id=version_id,
-                    version_number=version_number,
-                    source=source,
-                    category=category,
-                    filename=display_name,
-                    page=page_num,
-                    chunk_idx=chunk_idx,
-                )
-            )
+            metadatas.append({**base, "page": page_num, "chunk": chunk_idx})
 
     if not ids:
         logger.warning("No chunks produced for %s (empty text); skipping", display_name)
@@ -468,6 +528,76 @@ def _process_document(
 
     logger.info("%s: added %d chunks (v%d)", display_name, len(ids), version_number)
     return "added"
+
+
+# ---------------------------------------------------------------------------
+# Prune: documents that DocumentService no longer lists
+# ---------------------------------------------------------------------------
+def _indexed_documents(collection) -> dict[str, str]:
+    """``document_id -> one of its chunk ids`` of every indexed DocumentService document.
+
+    Taken from the chunk ids, which name their document. S3 documents, in the same
+    collection, are left out: they are ``sme-ingest-s3 --prune``'s.
+    """
+    found: dict[str, str] = {}
+    for chunk_id in collection.get(include=[])["ids"]:
+        document_id, sep, _ = chunk_id.partition("::")
+        if sep and not document_id.startswith(pipeline.S3_DOCUMENT_ID_PREFIX):
+            found.setdefault(document_id, chunk_id)
+    return found
+
+
+def _prune(
+    stale: dict[str, str], *, client: DocSvcClient, collection, dry_run: bool, lexical=None
+) -> tuple[int, int]:
+    """Remove the ``stale`` documents (as ``_indexed_documents`` returns them) that are gone.
+
+    Not being listed is not enough: the listing is read page by page, so a document can slip
+    between two pages when others are deleted meanwhile. Each one is looked up by its id, and
+    removed only if DocumentService does not have it or marks it deleted.
+
+    Returns how many were removed (with ``dry_run``, would be) and how many failed.
+    """
+    pruned = failed = 0
+    for document_id, chunk_id in sorted(stale.items()):
+        _, stored = pipeline.first_chunk(collection, ids=[chunk_id]) or (chunk_id, {})
+        display_name = stored.get("filename") or document_id
+        try:
+            current = client.get_document(document_id)
+        except DocSvcNotFound:
+            current = {"deleted": True}
+        except Exception as exc:
+            logger.warning("Keeping %s: could not check whether it still exists: %s", display_name, exc)
+            failed += 1
+            continue
+        if not current.get("deleted"):
+            logger.warning(
+                "Keeping %s (document_id=%s): not in the listing, but DocumentService still has it (status %r)",
+                display_name,
+                document_id,
+                current.get("status"),
+            )
+            continue
+        if dry_run:
+            logger.info("[dry-run] would prune %s: no longer in DocumentService", display_name)
+            pruned += 1
+            continue
+        try:
+            pipeline.remove_document(
+                collection,
+                document_id=document_id,
+                stored=stored,
+                batch_size=ADD_BATCH_SIZE,
+                display_name=display_name,
+                lexical=lexical,
+            )
+        except Exception as exc:
+            logger.warning("Failed to prune %s: %s", display_name, exc)
+            failed += 1
+            continue
+        logger.info("Pruned %s: no longer in DocumentService", display_name)
+        pruned += 1
+    return pruned, failed
 
 
 # ---------------------------------------------------------------------------
@@ -646,6 +776,22 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="List documents and parse decisions only; no download/embed/write",
     )
     parser.add_argument(
+        "--prune",
+        action="store_true",
+        help=(
+            "Also remove the documents that are no longer in DocumentService. Needs a complete "
+            "listing: refused with --limit, --category, --source and --tag"
+        ),
+    )
+    parser.add_argument(
+        "--allow-empty-prune",
+        action="store_true",
+        help=(
+            "Let --prune remove every indexed DocumentService document when the listing has none of "
+            "them (by default that is refused, in case it is the wrong DocumentService)"
+        ),
+    )
+    parser.add_argument(
         "--backfill-tags",
         action="store_true",
         help=(
@@ -680,6 +826,16 @@ def main(argv: list[str] | None = None) -> int:
 
     args = build_arg_parser().parse_args(argv)
 
+    if args.prune:
+        if args.backfill_tags or args.build_lexical_index:
+            print("--prune goes with a normal run, not with --backfill-tags or --build-lexical-index.", file=sys.stderr)
+            return 2
+        partial = [name for name in ("limit", "category", "source", "tag") if getattr(args, name) is not None]
+        if partial:
+            flags = ", ".join(f"--{name}" for name in partial)
+            print(f"--prune needs a complete listing of DocumentService; drop {flags}.", file=sys.stderr)
+            return 2
+
     if args.build_lexical_index:
         chroma = chromadb.PersistentClient(path=str(Path(config.CHROMA_DOCSVC_DIR)))
         try:
@@ -710,17 +866,37 @@ def main(argv: list[str] | None = None) -> int:
 
         lexical = LexicalIndex(config.LEXICAL_INDEX_PATH)
 
-    counts = {"added": 0, "patched": 0, "skipped": 0, "version_mismatch": 0, "failed": 0}
+    counts = dict.fromkeys(
+        ("added", "refreshed", "removed", "patched", "skipped", "version_mismatch", "failed", "pruned"), 0
+    )
+    stale: dict[str, str] = {}
 
     try:
-        for doc in _iter_filtered_documents(
+        documents = _iter_filtered_documents(
             client,
             category=args.category,
             source=args.source,
             tag=_parse_tag(args.tag),
             page_size=args.page_size,
             limit=args.limit,
-        ):
+        )
+        if args.prune:
+            # The whole listing first: a refused run must not index anything, or the next one
+            # would find those documents listed and go ahead.
+            documents = list(documents)
+            listed = {str(doc.get("documentId")) for doc in documents}
+            indexed = _indexed_documents(collection)
+            stale = {document_id: chunk_id for document_id, chunk_id in indexed.items() if document_id not in listed}
+            if stale and len(stale) == len(indexed) and not args.allow_empty_prune:
+                print(
+                    f"None of the {len(indexed)} DocumentService documents indexed is in the listing of "
+                    f"{config.DOCSVC_BASE_URL!r}: nothing was changed. If they were all deleted on purpose, "
+                    "pass --allow-empty-prune to remove them.",
+                    file=sys.stderr,
+                )
+                return 2
+
+        for doc in documents:
             try:
                 if args.backfill_tags:
                     outcome = _backfill_document_tags(doc, collection=collection, dry_run=args.dry_run)
@@ -741,6 +917,14 @@ def main(argv: list[str] | None = None) -> int:
                 outcome = "failed"
 
             counts[outcome] = counts.get(outcome, 0) + 1
+
+        counts["pruned"], failed = _prune(
+            stale, client=client, collection=collection, dry_run=args.dry_run, lexical=lexical
+        )
+        counts["failed"] += failed
+    except DocSvcError as exc:
+        logger.error("Listing the documents failed: %s%s", exc, ". Nothing was pruned." if args.prune else "")
+        return 1
     finally:
         client.close()
         if lexical is not None:
@@ -757,10 +941,14 @@ def main(argv: list[str] | None = None) -> int:
         )
     else:
         logger.info(
-            "Done. %d added, %d skipped, %d failed, collection size: %d",
+            "Done. %d added, %d refreshed, %d removed, %d skipped, %d failed, %d %s, collection size: %d",
             counts["added"],
+            counts["refreshed"],
+            counts["removed"],
             counts["skipped"],
             counts["failed"],
+            counts["pruned"],
+            "to prune" if args.dry_run else "pruned",
             collection.count(),
         )
     return 0

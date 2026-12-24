@@ -3,6 +3,83 @@
 Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 [GitHub Releases page](https://github.com/B-AROL-O/chatbot-v2/releases).
 
+## 2.5.0 — 2026-12-24
+
+Mostly security fixes. The entries marked "Changed" can affect an existing
+deployment: read them before upgrading.
+
+When you upgrade:
+
+1. With Docker Compose, copy the new `docker-compose.yml` to every host that
+   keeps its own copy.
+2. Without Docker, if you reach `sme-chatbot-api` from another machine, set
+   `API_HOST=0.0.0.0`, with `AUTH_MODE=jwt` or an authenticating proxy.
+3. Run `sme-ingest-docsvc` once without filters or `--limit` (and
+   `sme-ingest-s3` if you use it), so that documents already indexed get their
+   current access data. `--dry-run` lists what would change.
+
+- Changed: `REQUIRE_SCOPE=true` with an empty `ENABLED_DOMAINS` serves only the
+  documents domain. The sample domains ignore the request's scope, so they
+  answered callers who may see nothing. Name them in `ENABLED_DOMAINS` to
+  serve them anyway; the API then logs a warning
+- Fixed: each ingestion run updates the metadata of documents already indexed,
+  so one moved to another machine is no longer visible to the old one. This
+  covers DocumentService tags and metadata, and S3 user metadata changed on an
+  unversioned bucket. Nothing is downloaded or embedded again
+- Fixed: a document that DocumentService marks deleted is removed from the
+  collection and the keyword index. It used to stay searchable
+- `sme-ingest-docsvc --prune` also removes the documents that DocumentService
+  no longer lists, after checking each one by its id. It is refused without a
+  complete listing, or when the listing has none of the indexed documents
+  (`--allow-empty-prune` overrides that). See
+  `docs/procedures/docsvc-ingestion.md`
+- Changed: a DocumentService document's `metadata` can no longer set `serial`,
+  which comes from its tags only, nor a key the pipeline sets (`document_id`,
+  `source`, `filename`, ...)
+- Fixed: a SQL query of the `sample_cdo` domain stops after 3 seconds, and its
+  values and result are limited in size. An endless one used to hold a worker
+  thread for good
+- Changed: a `POST /chat/message` is limited in size: `message` to 20,000
+  characters, `history` to 500 turns and 400,000 characters (`422`), the whole
+  body to 4 MiB (`413`). The Gradio frontend tells the user to shorten the
+  question or start a new conversation. See `docs/procedures/api-reference.md`
+- Changed: `sme-chatbot-api` listens on `127.0.0.1` by default instead of every
+  interface, because `AUTH_MODE` defaults to `dev`. `API_HOST` sets the address.
+  The Docker image and `docker-compose.yml` set it to `0.0.0.0`, so containers
+  work as before
+- Fixed: the Gradio page no longer loads images, audio or video from other
+  servers, which an answer built from a malicious document could use to send
+  the conversation out. Other clients that render answers need the same
+- Fixed: `sme-ingest-docsvc` no longer writes the signed download URLs to its
+  log, nor to the message of a failed download
+- Changed: in `jwt` mode, a token without an expiry (`exp`), which was accepted
+  for good, is refused, and so is one issued in the future. A malformed time or
+  audience claim gets `401` instead of `500`. Tokens are now checked with PyJWT
+  instead of python-jose, which has a known forgery flaw without a fix
+  (CVE-2026-85394; this API refused such tokens already)
+- Changed: `/docs`, `/redoc` and `/openapi.json`, which take no token, are
+  served only with `AUTH_MODE=dev`. In `jwt` mode they answer `404`
+- Changed: Docker Compose passes `chatbot-gradio` only the settings it uses,
+  instead of every variable in `.env`, secrets included. If your frontend
+  relies on another variable, add it to the list in `docker-compose.yml`
+- Fixed: `search_documents` writes the customer's name to the log at `DEBUG`
+  only. A search that found nothing for a customer used to log it at `INFO`
+- Changed (Helm chart 0.4.0): `api.service.type` other than `ClusterIP` is
+  refused unless `AUTH_MODE` is `jwt`, like an ingress to the api. The install
+  notes warn when the Gradio Service is reachable from outside the cluster
+- `search_documents` finds a customer under every stored spelling: its
+  `customer` filter ignores case, punctuation and legal forms (LLC, S.p.A.,
+  ...) and accepts a short form of the name. It used to need the exact stored
+  name. When nothing matches, the search runs again without that filter and
+  tells the model so. What the user may see does not change (#75)
+- The guide to viewing the SQLite files no longer opens the viewers, which have
+  no login, to the network. See `docs/procedures/viewing-sqlite-files.md`
+- The release workflow gives write access only to the jobs that publish, and
+  every GitHub action is pinned to a commit
+- Dependency updates: openai 3.74.1, gradio 6.34.0, boto3 1.45.5, pymupdf 2.3,
+  opentelemetry-exporter-otlp-proto-http 1.46.2. Security updates: pillow
+  13.0.0 and filelock 4.7.0
+
 ## 2.4.0 — 2026-12-21
 
 New settings are off by default. One default changed: Docker Compose now

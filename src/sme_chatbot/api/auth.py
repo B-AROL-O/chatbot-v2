@@ -3,11 +3,12 @@
 - ``dev`` (default): no ``Authorization`` required; ``user_id`` comes from the
   optional ``X-User-Id`` header; identity is unrestricted.
 - ``jwt``: validates an ``Authorization: Bearer`` token against Entra ID via
-  ``python-jose``, fetching the tenant's JWKS lazily (and caching it) rather
+  ``PyJWT``, fetching the tenant's JWKS lazily (and caching it) rather
   than at import time, so importing this module never makes a network call
   and dev-mode usage is never affected. A token must be signed by a key of
   the configured tenant, name that tenant as its issuer (v1 or v2 format) and
-  in ``tid``, and carry one of the ``JWT_AUDIENCE`` values. With
+  in ``tid``, carry one of the ``JWT_AUDIENCE`` values, and have an expiry
+  that has not passed. With
   ``JWT_REQUIRED_ROLE`` set, its ``roles`` claim must also contain that app
   role, or the request gets 403: the token is valid, but its holder is not the
   client the API serves. An unknown ``kid``
@@ -28,9 +29,8 @@ import time
 from concurrent.futures import Future
 
 import httpx
+import jwt
 from fastapi import Header, HTTPException, status
-from jose import jwt
-from jose.exceptions import JOSEError
 
 from sme_chatbot import config
 from sme_chatbot.core.events import RequestIdentity
@@ -160,7 +160,7 @@ def _find_key(jwks: dict, kid: str | None) -> dict | None:
 def _validate_jwt(token: str) -> dict:
     try:
         header = jwt.get_unverified_header(token)
-    except JOSEError as exc:
+    except jwt.PyJWTError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=f"Invalid token header: {exc}",
@@ -193,27 +193,23 @@ def _validate_jwt(token: str) -> dict:
             detail="Unknown signing key (kid)",
         )
 
+    # Entra's keys name no ``alg``; its tokens are RS256.
+    algorithm = key.get("alg", "RS256")
     try:
         claims = jwt.decode(
             token,
-            key,
-            algorithms=[key.get("alg", "RS256")],
+            jwt.PyJWK(key, algorithm=algorithm),
+            algorithms=[algorithm],
+            audience=config.parse_audiences(config.JWT_AUDIENCE),
             issuer=_issuers(),
-            # ``aud`` is checked below against every accepted value; jose takes only one.
-            options={"verify_aud": False},
+            # Without this, a token with no ``exp`` is accepted: valid forever.
+            options={"require": ["exp"]},
         )
-    except JOSEError as exc:
+    except jwt.PyJWTError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=f"Invalid token: {exc}",
         ) from exc
-    aud = claims.get("aud")
-    token_audiences = {aud} if isinstance(aud, str) else set(aud or [])
-    if not token_audiences & set(config.parse_audiences(config.JWT_AUDIENCE)):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token: wrong audience",
-        )
     if str(claims.get("tid", "")).lower() != config.JWT_TENANT_ID.lower():
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
