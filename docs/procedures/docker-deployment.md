@@ -191,8 +191,9 @@ reach it. Run without Docker, `sme-chatbot-api` listens on `127.0.0.1` unless
 
 ## Environment variables
 
-All variables from `.env` are forwarded to the containers. Key ones (full
-reference: `.env.example`):
+`chatbot-api` gets every variable in `.env`. `chatbot-gradio` gets only the ones
+listed for it in `docker-compose.yml`, none of them a secret; add a line there if
+the frontend needs another. Key ones (full reference: `.env.example`):
 
 | Variable | Purpose |
 | --- | --- |
@@ -531,8 +532,8 @@ Traces are not shipped yet (#23).
    INGEST_PASSWORD=<the password you were given>
    ```
 
-   `.env` is also the `env_file` of the chatbot containers, so the ingest
-   password is visible in their environment too. It can only write logs,
+   `.env` is also the `env_file` of the `chatbot-api` container, so the ingest
+   password is visible in its environment too. It can only write logs,
    never read them.
 
 ### Start and verify

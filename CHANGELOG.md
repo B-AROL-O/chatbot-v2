@@ -53,6 +53,10 @@ their current access data. `--dry-run` lists what would change. If you run
   instead of `500`
 - Changed: `/docs`, `/redoc` and `/openapi.json`, which take no token, are
   served only with `AUTH_MODE=dev`. In `jwt` mode they answer `404`
+- Changed: Docker Compose passes `chatbot-gradio` only the settings it uses,
+  instead of every variable in `.env`, secrets included. A host with its own
+  copy of `docker-compose.yml` needs the new one. If your frontend relies on
+  another variable, add it to the list there
 - Changed (Helm chart 0.4.0): `api.service.type` other than `ClusterIP` is
   refused unless `AUTH_MODE` is `jwt`, like an ingress to the api. The install
   notes warn when the Gradio Service is reachable from outside the cluster

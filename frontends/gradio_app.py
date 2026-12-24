@@ -48,8 +48,8 @@ def fallback_domains(enabled: str | None, documents_key: str | None) -> list[str
     """The domains to offer when ``GET /health`` can't say: the backend's own settings.
 
     ``enabled`` and ``documents_key`` are ``ENABLED_DOMAINS`` and ``DOCUMENTS_DOMAIN_KEY``, which
-    this frontend reads from the same environment as the backend (docker-compose passes both
-    containers the same ``.env``). Without them, every domain the backend registers by default.
+    this frontend reads from its own environment (docker-compose passes both containers the
+    values in ``.env``). Without them, every domain the backend registers by default.
     So a deployment that serves only the documents domain never defaults to a domain the
     backend answers with 422.
     """
