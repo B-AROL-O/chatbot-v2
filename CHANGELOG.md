@@ -8,11 +8,15 @@ Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 Mostly security fixes. The entries marked "Changed" can affect an existing
 deployment: read them before upgrading.
 
-After upgrading, run `sme-ingest-docsvc` once without filters or `--limit`
-(and `sme-ingest-s3` if you use it), so that documents already indexed get
-their current access data. `--dry-run` lists what would change. If you run
-`sme-chatbot-api` without Docker and reach it from another machine, set
-`API_HOST=0.0.0.0`, with `AUTH_MODE=jwt` or an authenticating proxy.
+When you upgrade:
+
+1. With Docker Compose, copy the new `docker-compose.yml` to every host that
+   keeps its own copy.
+2. Without Docker, if you reach `sme-chatbot-api` from another machine, set
+   `API_HOST=0.0.0.0`, with `AUTH_MODE=jwt` or an authenticating proxy.
+3. Run `sme-ingest-docsvc` once without filters or `--limit` (and
+   `sme-ingest-s3` if you use it), so that documents already indexed get their
+   current access data. `--dry-run` lists what would change.
 
 - Changed: `REQUIRE_SCOPE=true` with an empty `ENABLED_DOMAINS` serves only the
   documents domain. The sample domains ignore the request's scope, so they
@@ -48,21 +52,18 @@ their current access data. `--dry-run` lists what would change. If you run
   the conversation out. Other clients that render answers need the same
 - Fixed: `sme-ingest-docsvc` no longer writes the signed download URLs to its
   log, nor to the message of a failed download
-- Fixed: in `jwt` mode, a token without an expiry (`exp`) is refused. It was
-  accepted for good. A token whose time claims are not numbers gets `401`
-  instead of `500`
+- Changed: in `jwt` mode, a token without an expiry (`exp`), which was accepted
+  for good, is refused, and so is one issued in the future. A malformed time or
+  audience claim gets `401` instead of `500`. Tokens are now checked with PyJWT
+  instead of python-jose, which has a known forgery flaw without a fix
+  (CVE-2026-85394; this API refused such tokens already)
 - Changed: `/docs`, `/redoc` and `/openapi.json`, which take no token, are
   served only with `AUTH_MODE=dev`. In `jwt` mode they answer `404`
 - Changed: Docker Compose passes `chatbot-gradio` only the settings it uses,
-  instead of every variable in `.env`, secrets included. A host with its own
-  copy of `docker-compose.yml` needs the new one. If your frontend relies on
-  another variable, add it to the list there
+  instead of every variable in `.env`, secrets included. If your frontend
+  relies on another variable, add it to the list in `docker-compose.yml`
 - Fixed: `search_documents` writes the customer's name to the log at `DEBUG`
   only. A search that found nothing for a customer used to log it at `INFO`
-- Changed: tokens are checked with PyJWT instead of python-jose, which has a
-  known forgery flaw without a fix (CVE-2026-85394; this API refused such
-  tokens already). A token issued in the future is now refused, and a
-  malformed audience gets `401` instead of `500`
 - Changed (Helm chart 0.4.0): `api.service.type` other than `ClusterIP` is
   refused unless `AUTH_MODE` is `jwt`, like an ingress to the api. The install
   notes warn when the Gradio Service is reachable from outside the cluster
@@ -71,6 +72,8 @@ their current access data. `--dry-run` lists what would change. If you run
   ...) and accepts a short form of the name. It used to need the exact stored
   name. When nothing matches, the search runs again without that filter and
   tells the model so. What the user may see does not change (#75)
+- The guide to viewing the SQLite files no longer opens the viewers, which have
+  no login, to the network. See `docs/procedures/viewing-sqlite-files.md`
 - The release workflow gives write access only to the jobs that publish, and
   every GitHub action is pinned to a commit
 - Dependency updates: openai 3.74.1, gradio 6.34.0, boto3 1.45.5, pymupdf 2.3,
