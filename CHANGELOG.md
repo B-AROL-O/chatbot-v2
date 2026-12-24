@@ -5,10 +5,23 @@ Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 
 ## Unreleased
 
+Security fixes. After upgrading, run `sme-ingest-docsvc` once without filters
+or `--limit` (and `sme-ingest-s3` if you use it), so that documents already
+indexed get their current access data. `--dry-run` lists what would change.
+
 - Changed: `REQUIRE_SCOPE=true` with an empty `ENABLED_DOMAINS` serves only the
   documents domain. The sample domains ignore the request's scope, so they
   answered callers who may see nothing. Name them in `ENABLED_DOMAINS` to
   serve them anyway; the API then logs a warning
+- Fixed: each ingestion run updates the metadata of documents already indexed,
+  so one moved to another machine is no longer visible to the old one. This
+  covers DocumentService tags and metadata, and S3 user metadata changed on an
+  unversioned bucket. Nothing is downloaded or embedded again
+- Fixed: a document that DocumentService marks deleted is removed from the
+  collection and the keyword index. It used to stay searchable
+- Changed: a DocumentService document's `metadata` can no longer set `serial`,
+  which comes from its tags only, nor a key the pipeline sets (`document_id`,
+  `source`, `filename`, ...)
 - Fixed: a SQL query of the `sample_cdo` domain stops after 3 seconds, and its
   values and result are limited in size. An endless one used to hold a worker
   thread for good

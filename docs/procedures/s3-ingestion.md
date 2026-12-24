@@ -156,14 +156,18 @@ For each object:
   never a DocumentService id. Its version is the S3 `VersionId` on a versioned
   bucket, otherwise the ETag.
 - An object whose version is already indexed is skipped without a download, so
-  re-running is cheap.
+  re-running is cheap. If its user metadata has changed, its chunks are updated
+  first (`refreshed` in the summary): on an unversioned bucket new metadata alone
+  leaves the ETag, and so the version, as it was. A run with `--prefix` other
+  than `S3_PREFIX` does not update them, because filenames and folder keys are
+  relative to the prefix.
 - A changed object is downloaded, re-indexed, and the chunks of its earlier
   version are deleted from the collection and from the keyword index.
 - The download is pinned to the version just read. If the object is replaced
   during the run, it is skipped and picked up on the next run.
 
-The run ends with `Done. N added, N updated, N skipped, N failed, N pruned,
-collection size: N`. A failure on one object does not stop the run, and the exit
+The run ends with `Done. N added, N updated, N refreshed, N skipped, N failed,
+N pruned, collection size: N`. A failure on one object does not stop the run, and the exit
 code is still 0. If the bucket cannot be listed (wrong endpoint or key, no such
 bucket), the exit code is 1.
 

@@ -265,6 +265,25 @@ def test_changed_object_replaces_its_chunks_everywhere(bucket, collection, tmp_p
     lexical.close()
 
 
+def test_new_user_metadata_on_the_same_content_is_picked_up(bucket, collection):
+    """On an unversioned bucket the version is the ETag, which only the content changes."""
+    data = make_pdf("alpha ")
+    bucket.put("A.pdf", data, {"serial": "aaa1", "customer": "acme"})
+    assert _run(bucket, collection, pattern=None) == ["added"]
+    bucket.put("A.pdf", data, {"serial": "bbb2"})
+
+    assert _run(bucket, collection, pattern=None, dry_run=True) == ["skipped"]
+    assert {m["serial"] for m in chunks_of(collection, "A.pdf")["metadatas"]} == {"aaa1"}
+
+    assert _run(bucket, collection, pattern=None) == ["refreshed"]
+    metas = chunks_of(collection, "A.pdf")["metadatas"]
+    assert metas
+    assert {m["serial"] for m in metas} == {"bbb2"}
+    assert not any("customer" in m for m in metas)
+    assert bucket.downloads == ["A.pdf"], "metadata only: no second download"
+    assert _run(bucket, collection, pattern=None) == ["skipped"]
+
+
 def test_versioned_bucket_uses_the_version_id(bucket, collection):
     bucket.put("manual/1/A.pdf", make_pdf("alpha "), version_id="ver-7")
     _run(bucket, collection)
@@ -452,6 +471,26 @@ def test_prune_removes_only_vanished_s3_documents_under_the_prefix(cli, bucket):
     assert chunks_of(coll, "manual/1/A.pdf")["ids"]
     assert chunks_of(coll, "other/3/C.pdf")["ids"], "outside the prefix: kept"
     assert coll.get(ids=["11111111::v1::p1::c0"])["ids"], "DocumentService chunk: kept"
+
+
+def test_prune_leaves_a_docsvc_chunk_that_claims_s3_keys(cli, bucket):
+    """Indexed when a DocumentService document's metadata could still set these keys."""
+    bucket.put("manual/1/A.pdf", make_pdf("alpha "))
+    coll = cli()
+    _docsvc_chunk(coll)
+    coll.update(ids=["11111111::v1::p1::c0"], metadatas=[{"source": "S3", "s3_bucket": BUCKET, "s3_key": "gone.pdf"}])
+    assert mod.main(["--prune"]) == 0
+    assert cli().get(ids=["11111111::v1::p1::c0"])["ids"]
+
+
+def test_a_run_over_another_prefix_does_not_relabel_indexed_documents(cli, bucket):
+    """Under `manual/` the key `manual/91123/sub/A.pdf` would read as category 91123, serial sub."""
+    bucket.put("manual/91123/sub/A.pdf", make_pdf("alpha "))
+    assert mod.main([]) == 0
+    before = chunks_of(cli(), "manual/91123/sub/A.pdf")["metadatas"]
+    assert before[0]["serial"] == "91123"
+    assert mod.main(["--prefix", "manual/"]) == 0
+    assert chunks_of(cli(), "manual/91123/sub/A.pdf")["metadatas"] == before
 
 
 def test_listing_error_exits_1_and_prunes_nothing(cli, bucket):

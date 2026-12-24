@@ -27,7 +27,11 @@ import chromadb
 import pymupdf
 import pytest
 
+from sme_chatbot.clients.docsvc import DocSvcNotReady
+from sme_chatbot.core.events import RequestIdentity
 from sme_chatbot.ingestion import ingest_docsvc as mod
+from sme_chatbot.tools.access_filter import build_where
+from sme_chatbot.tools.lexical_index import LexicalIndex
 
 # ---------------------------------------------------------------------------
 # Fixture PDF, generated fresh into tmp_path (no on-disk fixture in the repo)
@@ -259,8 +263,8 @@ def test_tag_cannot_overwrite_reserved_or_dto_metadata_key(fake_client, collecti
     doc = _dto(
         document_id="88888888-8888-8888-8888-888888888888",
         category="Manual",
-        metadata={"serial": "999"},
-        tags=["category:evil", "serial:should-not-win", "source:evil"],
+        metadata={"doc_type": "manual"},
+        tags=["category:evil", "doc_type:should-not-win", "source:evil"],
     )
     outcome = mod._process_document(doc, client=fake_client, collection=collection, dry_run=False)
     assert outcome == "added"
@@ -270,7 +274,31 @@ def test_tag_cannot_overwrite_reserved_or_dto_metadata_key(fake_client, collecti
 
     assert meta["category"] == "Manual"
     assert meta["source"] == "Sharepoint"
-    assert meta["serial"] == "999"
+    assert meta["doc_type"] == "manual"
+
+
+def test_dto_metadata_cannot_set_the_machine_or_a_reserved_key(fake_client, collection, caplog):
+    """They decide who sees a chunk and which document it is: with them, one machine's document
+    showed up in another's answers, and `sme-ingest-s3 --prune` deleted unrelated ones."""
+    document_id = "88888888-8888-8888-8888-888888888889"
+    claimed = {key: "claimed" for key in mod._RESERVED_METADATA_KEYS}
+    doc = _dto(document_id=document_id, metadata={**claimed, "serial": "111", "language": "IT"}, tags=["serial:222"])
+
+    assert mod._process_document(doc, client=fake_client, collection=collection, dry_run=False) == "added"
+
+    metas = _get_metadatas(collection, document_id)
+    assert metas, "chunks are stored under the document's own id"
+    for meta in metas:
+        assert "claimed" not in meta.values()
+        assert meta["serial"] == "222"
+        assert meta["language"] == "IT"
+    assert "ignoring 'serial'" in caplog.text
+
+
+def test_a_machine_named_only_in_dto_metadata_is_ignored(fake_client, collection):
+    doc = _dto(metadata={"serial": "111"})
+    assert mod._process_document(doc, client=fake_client, collection=collection, dry_run=False) == "added"
+    assert all("serial" not in meta for meta in _get_metadatas(collection, doc["documentId"]))
 
 
 def test_malformed_tags_are_skipped(fake_client, collection):
@@ -347,6 +375,152 @@ def test_stale_version_is_deleted_on_new_version(fake_client, collection):
         assert "::v1::" not in cid
         assert meta["version_id"] == "version-B"
         assert meta["version_number"] == 2
+
+
+# ---------------------------------------------------------------------------
+# What is indexed follows the source on every run: who may see a document, and
+# whether it still exists
+# ---------------------------------------------------------------------------
+DOC_ID = "cccccccc-0000-0000-0000-000000000001"
+
+
+@pytest.fixture
+def lexical(tmp_path):
+    index = LexicalIndex(tmp_path / "lexical_fts.sqlite3")
+    yield index
+    index.close()
+
+
+@pytest.fixture
+def ingest(fake_client, collection, lexical):
+    def run(dry_run=False, client=fake_client, **dto):
+        doc = _dto(**{"document_id": DOC_ID, "version_id": "v1", "version_number": 1, **dto})
+        return mod._process_document(doc, client=client, collection=collection, dry_run=dry_run, lexical=lexical)
+
+    return run
+
+
+def _visible_to(collection, serial: str) -> list[str]:
+    """The chunks a caller restricted to machine ``serial`` can get."""
+    return collection.get(where=build_where(RequestIdentity(permitted_serials=[serial])), include=[])["ids"]
+
+
+def test_a_document_moved_to_another_machine_changes_hands(ingest, fake_client, collection, lexical):
+    assert ingest(tags=["serial:aaa1", "doc_type:manual"]) == "added"
+    before = collection.get(include=["documents", "embeddings"])
+    assert len(before["ids"]) > 1
+
+    assert ingest(tags=["serial:bbb2"], display_name="renamed.pdf") == "refreshed"
+
+    assert _visible_to(collection, "aaa1") == []
+    assert sorted(_visible_to(collection, "bbb2")) == sorted(before["ids"])
+    after = collection.get(include=["documents", "embeddings", "metadatas"])
+    assert after["documents"] == before["documents"]
+    assert after["embeddings"].tolist() == before["embeddings"].tolist()
+    assert fake_client.download_calls == [DOC_ID], "metadata only: no second download"
+    for meta in after["metadatas"]:
+        assert meta["filename"] == "renamed.pdf"
+        assert "doc_type" not in meta, "a tag removed at the source goes too"
+        assert (meta["version_id"], meta["version_number"]) == ("v1", 1)
+    # The keyword index narrows by serial before ranking: it must follow, or the new machine
+    # would not find the document by keyword.
+    word = before["documents"][0].split()[0]
+    assert lexical.search(word, where={"serial": "bbb2"})
+    assert lexical.search(word, where={"serial": "aaa1"}) == []
+
+    assert ingest(tags=["serial:bbb2"], display_name="renamed.pdf") == "skipped", "nothing left to change"
+
+
+def test_a_document_that_loses_its_machine_is_no_longer_visible_to_it(ingest, collection):
+    ingest(tags=["serial:aaa1"])
+    assert ingest(tags=[]) == "refreshed"
+    assert _visible_to(collection, "aaa1") == []
+
+
+def test_a_document_with_an_empty_first_page_is_refreshed_too(ingest, fake_client, collection, monkeypatch):
+    """It has no page 1, chunk 0, the chunk looked up first."""
+    monkeypatch.setattr(mod, "extract_pages", lambda path: [(1, " "), (2, "second page text")])
+    assert ingest(tags=["serial:aaa1"]) == "added"
+    assert ingest(tags=["serial:bbb2"]) == "refreshed"
+    assert _visible_to(collection, "aaa1") == []
+    assert _visible_to(collection, "bbb2") == [f"{DOC_ID}::v1::p2::c0"]
+    assert fake_client.download_calls == [DOC_ID]
+
+
+def test_an_older_version_follows_while_the_new_one_cannot_be_downloaded(ingest, collection):
+    class NotReady:
+        def download_content(self, document_id, dest):
+            raise DocSvcNotReady("no blob yet")
+
+    ingest(tags=["serial:aaa1"])
+    assert ingest(version_id="v2", version_number=2, tags=["serial:bbb2"], client=NotReady()) == "skipped"
+    assert _visible_to(collection, "aaa1") == []
+    ids = _visible_to(collection, "bbb2")
+    assert ids and all("::v1::" in i for i in ids)
+    assert {m["version_id"] for m in _get_metadatas(collection, DOC_ID)} == {"v1"}, "still the old content"
+
+
+def test_a_refresh_stopped_half_way_is_finished_by_the_next_run(ingest, collection, monkeypatch):
+    ingest(tags=["serial:aaa1"])
+    monkeypatch.setattr(mod, "ADD_BATCH_SIZE", 1)
+    real_update, calls = collection.update, []
+
+    def update_once(**kwargs):
+        calls.append(kwargs["ids"])
+        if len(calls) > 1:
+            raise RuntimeError("stopped")
+        return real_update(**kwargs)
+
+    monkeypatch.setattr(collection, "update", update_once)
+    assert ingest(tags=["serial:bbb2"]) == "failed"
+    assert _visible_to(collection, "bbb2"), "the first batch was written"
+    assert _visible_to(collection, "aaa1"), "the others were not"
+
+    monkeypatch.setattr(collection, "update", real_update)
+    assert ingest(tags=["serial:bbb2"]) == "refreshed"
+    assert _visible_to(collection, "aaa1") == []
+
+
+def test_chunks_that_claimed_another_document_are_put_right(ingest, collection):
+    """A store written when DTO metadata could still overwrite ``document_id`` and ``serial``."""
+    other = "cccccccc-0000-0000-0000-000000000002"
+    _seed_chunk(collection, document_id=other, version_id="v1", extra_metadata={"serial": "aaa1"})
+    for i in range(2):
+        claim = {"document_id": other, "serial": "aaa1", "s3_bucket": "b", "s3_key": "k"}
+        _seed_chunk(collection, document_id=DOC_ID, version_id="v1", chunk_idx=i, extra_metadata=claim)
+
+    assert ingest(tags=["serial:ccc3"]) == "refreshed"
+
+    assert _visible_to(collection, "aaa1") == [f"{other}::v1::p1::c0"], "the other document is untouched"
+    assert len(_visible_to(collection, "ccc3")) == 2
+    for meta in _get_metadatas(collection, DOC_ID):
+        assert "s3_bucket" not in meta
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_a_document_deleted_at_the_source_is_removed(ingest, collection, lexical, version):
+    """Also when it was deleted after a version that was never indexed."""
+    other = "cccccccc-0000-0000-0000-000000000003"
+    ingest(tags=["serial:aaa1"])
+    ingest(document_id=other, tags=["serial:aaa1"])
+
+    assert ingest(version_id=f"v{version}", version_number=version, deleted=True) == "removed"
+
+    assert _get_metadatas(collection, DOC_ID) == []
+    kept = _visible_to(collection, "aaa1")
+    assert kept and all(i.startswith(other) for i in kept)
+    assert lexical.count() == len(kept)
+    assert ingest(deleted=True) == "skipped", "nothing left to remove"
+
+
+@pytest.mark.parametrize("change", [{"deleted": True}, {"tags": ["serial:bbb2"]}])
+def test_dry_run_neither_refreshes_nor_removes(ingest, collection, caplog, change):
+    ingest(tags=["serial:aaa1"])
+    before = collection.get(include=["metadatas"])
+    with caplog.at_level("INFO"):
+        assert ingest(dry_run=True, **change) == "skipped"
+    assert "[dry-run] would re" in caplog.text
+    assert collection.get(include=["metadatas"])["metadatas"] == before["metadatas"]
 
 
 # ---------------------------------------------------------------------------

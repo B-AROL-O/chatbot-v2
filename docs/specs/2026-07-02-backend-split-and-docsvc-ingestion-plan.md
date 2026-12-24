@@ -183,11 +183,13 @@ class RequestIdentity:
 
   **Collision policy:** the base/reserved keys above (`document_id`, `version_id`, `version_number`, `source`, `category`, `filename`, `page`, `chunk`) and `metadata`-flattened keys are written first; a `tags`-derived key is only added if its name doesn't already exist in chunk metadata. Reserved keys and DTO `metadata` always win over `tags` on a name collision.
 
+  *Changed 2026-12-24:* DTO `metadata` can no longer set a reserved key, nor `serial`, which is taken from `tags` only: it decides who may see the chunk.
+
   **Case:** tag values are stored lowercased (the OpenAPI tag pattern already forbids uppercase, but flattening lowercases unconditionally as a second guarantee). Because ChromaDB `where` equality is case-sensitive, query-side filter values built from business keys (`tools/access_filter.py`) must also be lowercased.
 
   **Observed tag key space** (for future readers, not exhaustive): `serial`, `base_filename`, `doc_type`, `classification_source`, `needs_review`. `serial` values are heterogeneous — some numeric (`91465`), some prefixed (`m01691`) — and only the numeric family aligns with `matricola` in `data/cdo.db`.
 
-- **Version lifecycle:** the pipeline ingests the **latest version only**. Before adding chunks for a document, delete stale chunks: `collection.delete(where={"$and": [{"document_id": <id>}, {"version_id": {"$ne": <latest_version_id>}}]})`.
+- **Version lifecycle:** the pipeline ingests the **latest version only**. Before adding chunks for a document, delete stale chunks: `collection.delete(where={"$and": [{"document_id": <id>}, {"version_id": {"$ne": <latest_version_id>}}]})`. *Changed 2026-12-24:* a document marked `deleted` has all its chunks removed, and the metadata of a document already indexed is updated on every run.
 
 ### 4.4 DocumentService REST contract (observed on dev; see `tests/documentservice_api/`)
 
