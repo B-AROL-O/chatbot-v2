@@ -3,7 +3,7 @@
 Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 [GitHub Releases page](https://github.com/B-AROL-O/chatbot-v2/releases).
 
-## Unreleased
+## 2.5.0 — 2026-12-24
 
 Mostly security fixes. The entries marked "Changed" can affect an existing
 deployment: read them before upgrading.
