@@ -121,6 +121,17 @@ def test_openapi_info_version_matches_app_version(app_client):
     assert resp.json()["info"]["version"] == "test-version"
 
 
+@pytest.mark.parametrize("path", ["/openapi.json", "/docs", "/redoc"])
+def test_the_schema_pages_are_served_in_dev_mode_only(app_client, monkeypatch, path):
+    assert app_client.get(path).status_code == 200
+
+    monkeypatch.setattr(config, "AUTH_MODE", "jwt")
+    monkeypatch.setattr(config, "JWT_TENANT_ID", "11111111-2222-3333-4444-555555555555")
+    app = main_mod.create_app()
+    assert TestClient(app).get(path).status_code == 404
+    assert "/chat/message" in app.openapi()["paths"]  # docs/procedures/api-reference.md uses it
+
+
 def test_health_reports_uptime_seconds(app_client):
     resp = app_client.get("/health")
     assert resp.json()["uptime_seconds"] >= 0

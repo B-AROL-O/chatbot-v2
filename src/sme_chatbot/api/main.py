@@ -146,6 +146,9 @@ def create_app() -> FastAPI:
         title="SME Chatbot API",
         version=config.APP_VERSION,
         lifespan=_lifespan,
+        # The schema and the pages built on it (/docs, /redoc) take no token, so they are
+        # served in dev mode only. create_app().openapi() works in every mode.
+        openapi_url="/openapi.json" if config.AUTH_MODE == "dev" else None,
         # A larger body gets a 413 without being read to the end.
         max_body_size=MAX_BODY_BYTES,
         # FastAPI's own OpenTelemetry instrumentation turns on by itself once a global meter

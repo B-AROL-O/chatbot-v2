@@ -51,6 +51,8 @@ their current access data. `--dry-run` lists what would change. If you run
 - Fixed: in `jwt` mode, a token without an expiry (`exp`) is refused. It was
   accepted for good. A token whose time claims are not numbers gets `401`
   instead of `500`
+- Changed: `/docs`, `/redoc` and `/openapi.json`, which take no token, are
+  served only with `AUTH_MODE=dev`. In `jwt` mode they answer `404`
 - Changed (Helm chart 0.4.0): `api.service.type` other than `ClusterIP` is
   refused unless `AUTH_MODE` is `jwt`, like an ingress to the api. The install
   notes warn when the Gradio Service is reachable from outside the cluster

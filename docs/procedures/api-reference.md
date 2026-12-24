@@ -9,7 +9,8 @@ spec wins and this page has drifted.
 
 Base URL locally: `http://localhost:8000`. Interactive Swagger UI at
 `/docs`, raw schema at `/openapi.json` (both come from FastAPI for free — not
-hand-maintained).
+hand-maintained). They take no token, so they exist only with `AUTH_MODE=dev`; in
+`jwt` mode both answer `404`.
 
 ## Authentication
 
@@ -351,7 +352,7 @@ print(json.dumps(create_app().openapi(), indent=2))
 ```
 
 Or, with the backend actually running (`uv run sme-chatbot-api` or
-`docker compose up chatbot-api`), fetch it directly:
+`docker compose up chatbot-api`) in `dev` mode, fetch it directly:
 
 ```bash
 curl -s http://localhost:8000/openapi.json | jq .
