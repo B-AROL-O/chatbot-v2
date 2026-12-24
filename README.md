@@ -94,7 +94,8 @@ flowchart TD
 - The request's `domain` picks the system prompt and toolset
   (`core/domains.py`); the LLM decides which of those tools to call, and the
   loop executes them and feeds the results back until the LLM answers.
-  `ENABLED_DOMAINS` limits which domains are served, and
+  `ENABLED_DOMAINS` limits which domains are served (with `REQUIRE_SCOPE`
+  on, only the documents domain unless it names others), and
   `DOCUMENTS_DOMAIN_KEY`, `DOCUMENTS_DOMAIN_TITLE` and
   `DOCUMENTS_SYSTEM_PROMPT_FILE` rename the documents domain and replace its
   prompt.

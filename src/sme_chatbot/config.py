@@ -120,7 +120,8 @@ JWT_TENANT_ID = os.environ.get("JWT_TENANT_ID", "").strip()
 JWT_AUDIENCE = os.environ.get("JWT_AUDIENCE", "").strip()
 # A chat request without a `scope` sees no documents (documents domain) when true. Off by
 # default, so clients that send no scope (the Gradio frontend, the eval runner) keep
-# searching the whole library; turn it on where a trusted client always sends one.
+# searching the whole library; turn it on where a trusted client always sends one. When true,
+# the sample domains, which ignore the scope, are served only if ENABLED_DOMAINS names them.
 REQUIRE_SCOPE = _get_bool("REQUIRE_SCOPE", "false")
 # An app role the token's ``roles`` claim must contain (jwt mode); empty = no role check. Without
 # it, any app or user of the tenant that obtains a token for the audience is accepted, unless the
@@ -185,8 +186,9 @@ DOCUMENTS_DOMAIN_TITLE = os.environ.get("DOCUMENTS_DOMAIN_TITLE", "").strip()
 DOCUMENTS_SYSTEM_PROMPT_FILE = os.environ.get("DOCUMENTS_SYSTEM_PROMPT_FILE", "").strip()
 
 # Comma-separated domain keys the backend serves, e.g. "documents". Empty = every registered
-# domain (the sample ones included), as before. Any other domain is absent: /health does not
-# list it and POST /chat/message answers 422. A key that names no domain stops startup.
+# domain (the sample ones included), or only the documents domain with REQUIRE_SCOPE. Any
+# other domain is absent: /health does not list it and POST /chat/message answers 422. A key
+# that names no domain stops startup.
 ENABLED_DOMAINS = os.environ.get("ENABLED_DOMAINS", "").strip()
 
 # --- Retrieval (documents domain) -------------------------------------------

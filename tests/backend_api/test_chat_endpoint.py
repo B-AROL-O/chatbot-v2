@@ -773,3 +773,16 @@ def test_a_disabled_domain_is_not_listed_and_answers_422(app_client, set_stream_
     assert "sample_cdo" not in app_client.get("/health").json()["domains"]
     resp = app_client.post("/chat/message", json={"domain": "sample_cdo", "message": "ordini?", "stream": False})
     assert resp.status_code == 422
+
+
+def test_requiring_a_scope_stops_serving_the_domains_that_ignore_it(_clean_config, set_stream_chat, monkeypatch):
+    """REQUIRE_SCOPE=true used to leave the sample domains open: a caller allowed no machine
+    could still query the order database."""
+    monkeypatch.setattr(config, "REQUIRE_SCOPE", True)
+    client = TestClient(main_mod.create_app())
+    set_stream_chat(_fake_full_turn)
+
+    assert client.get("/health").json()["domains"] == [config.DOCUMENTS_DOMAIN_KEY]
+    for domain in ("sample_cdo", "sample_manuals"):
+        body = {"domain": domain, "message": "ordini?", "stream": False, "scope": {"machines": []}}
+        assert client.post("/chat/message", json=body).status_code == 422

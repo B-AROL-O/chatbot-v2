@@ -10,6 +10,7 @@ System prompts below are copied verbatim from the legacy launchers
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
@@ -26,6 +27,8 @@ from sme_chatbot.tools.manuals_rag import dispatch as _manuals_dispatch
 
 if TYPE_CHECKING:
     from sme_chatbot.core.events import RequestIdentity
+
+logger = logging.getLogger(__name__)
 
 # `make_documents_dispatch` is imported above purely to be re-exported (see the
 # note under DOMAINS); listing it here is what tells ruff that, and states this
@@ -269,14 +272,16 @@ DOMAINS[config.DOCUMENTS_DOMAIN_KEY] = build_documents_domain(
 )
 
 
-def enabled_keys(registered: list[str], setting: str) -> list[str]:
+def enabled_keys(registered: list[str], setting: str, *, require_scope: bool = False) -> list[str]:
     """The domain keys ``ENABLED_DOMAINS`` keeps, in registration order.
 
-    Empty keeps them all. A key that names no registered domain is a startup error:
-    a typo must not silently leave a deployment without the domain it meant to serve.
+    Empty keeps them all, or with ``require_scope`` (``REQUIRE_SCOPE``) only the documents
+    domain: it is the only one whose tools filter by the request's scope, so any other would
+    answer a caller who may see nothing. A key that names no registered domain is a startup
+    error: a typo must not silently leave a deployment without the domain it meant to serve.
     """
     if not setting.strip():
-        return list(registered)
+        return [key for key in registered if not require_scope or key == config.DOCUMENTS_DOMAIN_KEY]
     wanted = [key.strip() for key in setting.split(",") if key.strip()]
     if not wanted:
         raise ValueError(f"ENABLED_DOMAINS={setting!r} lists no domain; registered: {registered}")
@@ -286,8 +291,11 @@ def enabled_keys(registered: list[str], setting: str) -> list[str]:
     return [key for key in registered if key in wanted]
 
 
-def apply_enabled_domains(setting: str) -> None:
+def apply_enabled_domains(setting: str, *, require_scope: bool = False) -> None:
     """Drop the domains ``setting`` (``ENABLED_DOMAINS``) leaves out, from ``DOMAINS`` in place.
+
+    ``require_scope``: see ``enabled_keys``. A domain that ignores the scope is then served
+    only when ``setting`` names it, with a warning.
 
     Called by the API at startup (``create_app``), never at import: importing this module must
     not depend on the setting, so a typo in a shared ``.env`` stops only the API, not the eval
@@ -295,9 +303,23 @@ def apply_enabled_domains(setting: str) -> None:
     whatever the developer's ``.env`` says. In place because other modules hold a reference to
     this dict. Raises before removing anything if the setting names an unknown domain.
     """
-    keep = set(enabled_keys(list(DOMAINS), setting))
-    for key in set(DOMAINS) - keep:
+    keep = set(enabled_keys(list(DOMAINS), setting, require_scope=require_scope))
+    unscoped = sorted(keep - {config.DOCUMENTS_DOMAIN_KEY})
+    if require_scope and unscoped:
+        logger.warning(
+            "REQUIRE_SCOPE=true, but ENABLED_DOMAINS also serves %s, which ignore the request's scope: "
+            "every caller sees all of their data.",
+            ", ".join(unscoped),
+        )
+    dropped = sorted(set(DOMAINS) - keep)
+    if require_scope and not setting.strip() and dropped:
+        logger.info(
+            "REQUIRE_SCOPE=true: not serving %s, which ignore the request's scope. Name them in ENABLED_DOMAINS to serve them.",
+            ", ".join(dropped),
+        )
+    for key in dropped:
         del DOMAINS[key]
+
 
 # `make_documents_dispatch` (imported above from tools.docsvc_rag) is
 # re-exported from this module for the API layer (WP3): build an

@@ -5,6 +5,10 @@ Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 
 ## Unreleased
 
+- Changed: `REQUIRE_SCOPE=true` with an empty `ENABLED_DOMAINS` serves only the
+  documents domain. The sample domains ignore the request's scope, so they
+  answered callers who may see nothing. Name them in `ENABLED_DOMAINS` to
+  serve them anyway; the API then logs a warning
 - Fixed: a SQL query of the `sample_cdo` domain stops after 3 seconds, and its
   values and result are limited in size. An endless one used to hold a worker
   thread for good

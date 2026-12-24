@@ -132,7 +132,7 @@ Request body:
 
 | Field | Required | Notes |
 | ----- | -------- | ----- |
-| `domain` | yes | One of the `GET /health` domain keys (`sample_cdo`, `sample_manuals`, `documents` by default; `ENABLED_DOMAINS` can leave some out). Unknown or disabled key → `422`. |
+| `domain` | yes | One of the `GET /health` domain keys (`sample_cdo`, `sample_manuals`, `documents` by default; `ENABLED_DOMAINS` and `REQUIRE_SCOPE` can leave some out). Unknown or disabled key → `422`. |
 | `message` | yes | The user's latest turn. |
 | `history` | no (default `[]`) | Prior turns, `role` restricted to `user`/`assistant`. |
 | `stream` | no (default `true`) | See below. |
@@ -167,8 +167,10 @@ Without `scope`, `REQUIRE_SCOPE` decides:
 | `false` (default) | No machine restriction: the whole library, as before `scope` existed. |
 | `true` | Treated as `"machines": []`: no documents. |
 
-The other domains (`sample_cdo`, `sample_manuals`) ignore `scope`. The scope
-can only be trusted when the backend is reachable by trusted clients alone,
+The other domains (`sample_cdo`, `sample_manuals`) ignore `scope`: whoever may
+call them sees all of their data. With `REQUIRE_SCOPE=true` they are therefore
+served only if `ENABLED_DOMAINS` names them, with a warning at startup. The
+scope can only be trusted when the backend is reachable by trusted clients alone,
 so it belongs with `AUTH_MODE=jwt` in production.
 
 ### `stream: true` (default) — SSE

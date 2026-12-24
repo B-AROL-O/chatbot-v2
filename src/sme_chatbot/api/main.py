@@ -135,7 +135,7 @@ def create_app() -> FastAPI:
         config.AUTH_MODE, config.JWT_TENANT_ID, config.JWT_AUDIENCE, config.JWT_REQUIRED_ROLE
     )
     # Same for ENABLED_DOMAINS: checked and applied here, not when core.domains is imported.
-    apply_enabled_domains(config.ENABLED_DOMAINS)
+    apply_enabled_domains(config.ENABLED_DOMAINS, require_scope=config.REQUIRE_SCOPE)
     if _telemetry_enabled():
         # Imported only here: with both flags off no OpenTelemetry SDK module is loaded.
         from sme_chatbot.telemetry.setup import setup_telemetry
