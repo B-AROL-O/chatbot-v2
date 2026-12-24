@@ -77,8 +77,6 @@ _MISSING_SETTINGS_GUIDANCE = (
     "S3_SECRET_ACCESS_KEY — see docs/procedures/s3-ingestion.md."
 )
 
-_DOCUMENT_ID_PREFIX = "s3-"
-
 _PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
@@ -86,7 +84,7 @@ _PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 # Identity and metadata
 # ---------------------------------------------------------------------------
 def document_id_for(bucket: str, key: str) -> str:
-    return _DOCUMENT_ID_PREFIX + hashlib.sha256(f"{bucket}/{key}".encode()).hexdigest()[:32]
+    return pipeline.S3_DOCUMENT_ID_PREFIX + hashlib.sha256(f"{bucket}/{key}".encode()).hexdigest()[:32]
 
 
 def _version_tag(version_id: str) -> str:
@@ -382,7 +380,7 @@ def indexed_objects(collection, *, bucket: str, prefix: str, source_label: str) 
             document_id = str((meta or {}).get("document_id") or "")
             # The id too: a DocumentService chunk indexed when its metadata could still set
             # these keys must not be pruned as an S3 one.
-            if key.startswith(prefix) and document_id.startswith(_DOCUMENT_ID_PREFIX):
+            if key.startswith(prefix) and document_id.startswith(pipeline.S3_DOCUMENT_ID_PREFIX):
                 found[document_id] = key
         if len(metadatas) < PRUNE_PAGE_SIZE:
             return found

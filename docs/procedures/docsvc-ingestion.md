@@ -66,14 +66,48 @@ a run that lists the document:
   (`refreshed` in the summary). With `--tag serial:<old>`, a document that has
   left that machine is not listed, so its chunks keep the old serial.
 - **Deleted:** removed when DocumentService lists it with `deleted: true`
-  (`removed` in the summary). A document it no longer lists at all is not
-  noticed, and stays indexed.
+  (`removed` in the summary). A document it no longer lists at all is removed
+  only by [`--prune`](#removing-deleted-documents---prune).
 
 A document's machine (`serial`) is taken from its tags only. The same key in its
 `metadata` object is ignored, with a warning when the two differ.
 
 Useful filters: `--category`, `--source`, `--tag key:value`, `--page-size`
 (listing page size, default 50, capped at 100 server-side).
+
+---
+
+## Removing deleted documents: `--prune`
+
+A normal run adds, updates, and removes what DocumentService marks deleted. To
+also remove the documents it no longer lists:
+
+```bash
+uv run sme-ingest-docsvc --prune --dry-run   # list what would be removed
+uv run sme-ingest-docsvc --prune
+```
+
+`--prune` does a normal run, then takes each indexed document that was not in
+the listing and looks it up by its id. It is removed, from the collection and
+from the keyword index, only if DocumentService does not have it (`404` or
+`410`) or marks it deleted. Otherwise it is kept, with a warning that gives the
+reason: the listing is read page by page, so a document can be missed when
+others are deleted meanwhile. S3 documents are never touched: `sme-ingest-s3`
+has [its own `--prune`](s3-ingestion.md#removing-deleted-objects---prune).
+
+Some cases are refused, before anything is written:
+
+- **With `--limit`, `--category`, `--source` or `--tag`:** exit 2, because a
+  partial listing would make live documents look deleted. The same goes for
+  `--backfill-tags` and `--build-lexical-index`, which are not normal runs.
+- **After a failed listing:** exit 1.
+- **When the listing has none of the indexed documents:** exit 2, in case it is
+  empty by mistake or `DOCSVC_BASE_URL` points at another DocumentService. If
+  they were all deleted on purpose, pass `--allow-empty-prune`.
+
+The index does not record which DocumentService a document came from. If one
+collection holds documents of two of them, `--prune` against one removes the
+documents of the other: do not use it there.
 
 ---
 
@@ -119,7 +153,8 @@ documents in one category first and check the run summary before continuing.
 
 The run summary distinguishes `patched` / `skipped` / `version_mismatch` /
 `failed` counts (normal-mode runs report `added` / `refreshed` / `removed` /
-`skipped` / `failed` instead — there's no `patched` or `version_mismatch` outcome in that mode).
+`skipped` / `failed` / `pruned` instead — there's no `patched` or
+`version_mismatch` outcome in that mode).
 
 ---
 

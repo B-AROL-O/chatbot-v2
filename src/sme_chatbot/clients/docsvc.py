@@ -51,6 +51,10 @@ class DocSvcAuthError(DocSvcError):
     """Credentials/config are missing, or MSAL token acquisition failed."""
 
 
+class DocSvcNotFound(DocSvcError):
+    """DocumentService has no document with the requested id (404/410)."""
+
+
 class DocSvcNotReady(DocSvcError):
     """Document content isn't downloadable yet (404/502 from ``/download``).
 
@@ -292,7 +296,10 @@ class DocSvcClient:
             page += 1
 
     def get_document(self, document_id: str) -> dict[str, Any]:
+        """Return the latest version's DTO; raises ``DocSvcNotFound`` on 404/410."""
         response = self._request("GET", f"{API_PREFIX}/{document_id}")
+        if response.status_code in (404, 410):
+            raise DocSvcNotFound(f"DocumentService has no document {document_id} ({response.status_code})")
         self._raise_for_status(response)
         return response.json()
 

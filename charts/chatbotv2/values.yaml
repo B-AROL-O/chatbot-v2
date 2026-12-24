@@ -154,7 +154,7 @@ ingestion:
   # ["sme-ingest-s3"] (an S3-compatible bucket: set the S3_* settings in
   # `config` and S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY in `secrets`).
   command: ["sme-ingest-docsvc"]
-  # Its arguments, e.g. ["--limit", "5"], or ["--prune"] for sme-ingest-s3.
+  # Its arguments, e.g. ["--limit", "5"], or ["--prune"].
   args: []
   resources: {}
   nodeSelector: {}

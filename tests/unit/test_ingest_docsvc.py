@@ -27,7 +27,7 @@ import chromadb
 import pymupdf
 import pytest
 
-from sme_chatbot.clients.docsvc import DocSvcNotReady
+from sme_chatbot.clients.docsvc import DocSvcError, DocSvcNotFound, DocSvcNotReady
 from sme_chatbot.core.events import RequestIdentity
 from sme_chatbot.ingestion import ingest_docsvc as mod
 from sme_chatbot.tools.access_filter import build_where
@@ -91,6 +91,7 @@ class FakeDocSvcClient:
         self._documents = documents or []
         self._token_provider = SimpleNamespace(get_token=lambda: "fake-token")
         self.download_calls: list[str] = []
+        self.unlisted: dict[str, dict | Exception] = {}
         self.closed = False
 
     def download_content(self, document_id: str, dest: Path) -> Path:
@@ -102,6 +103,13 @@ class FakeDocSvcClient:
 
     def iter_documents(self, source=None, category=None, tag=None, page_size=50):
         yield from self._documents
+
+    def get_document(self, document_id: str) -> dict:
+        """``unlisted`` holds what the listing leaves out: a DTO, or an error to raise."""
+        found = self.unlisted.get(document_id, DocSvcNotFound(document_id))
+        if isinstance(found, Exception):
+            raise found
+        return found
 
     def close(self) -> None:
         self.closed = True
@@ -893,3 +901,123 @@ def _raise_auth_error():
     from sme_chatbot.clients.docsvc import DocSvcAuthError
 
     raise DocSvcAuthError("missing creds")
+
+
+# ---------------------------------------------------------------------------
+# --prune: documents DocumentService no longer lists
+# ---------------------------------------------------------------------------
+KEPT, GONE = "dddddddd-0000-0000-0000-00000000000a", "dddddddd-0000-0000-0000-00000000000b"
+S3_CHUNK = "s3-0123456789abcdef::v1::p1::c0"
+
+
+@pytest.fixture()
+def library(cli_env, monkeypatch):
+    """KEPT and GONE indexed next to an S3 chunk, with the keyword index; then GONE leaves the listing."""
+    index_path = cli_env.tmp_path / "lexical_fts.sqlite3"
+    monkeypatch.setattr(mod.config, "LEXICAL_INDEX_PATH", str(index_path))
+    LexicalIndex(index_path)._connect()
+    cli_env.documents[:] = [_dto(document_id=KEPT), _dto(document_id=GONE)]
+    assert mod.main([]) == 0
+
+    def collection():
+        path = str(cli_env.tmp_path / "chroma_docsvc_db")
+        return chromadb.PersistentClient(path=path).get_or_create_collection(mod.COLLECTION_NAME)
+
+    s3_metadata = {"document_id": "s3-0123456789abcdef", "source": "S3"}
+    collection().add(ids=[S3_CHUNK], embeddings=[[0.1] * 8], documents=["s3 text"], metadatas=[s3_metadata])
+    cli_env.documents[:] = [_dto(document_id=KEPT)]
+
+    def indexed() -> set[str]:
+        return {chunk_id.split("::")[0] for chunk_id in collection().get(include=[])["ids"]} - {"s3-0123456789abcdef"}
+
+    def keyword_rows(document_id: str) -> int:
+        index = LexicalIndex(index_path)
+        try:
+            query = "SELECT count(*) FROM chunk_meta WHERE document_id = ?"
+            return index._connect().execute(query, [document_id]).fetchone()[0]
+        finally:
+            index.close()
+
+    return SimpleNamespace(env=cli_env, collection=collection, indexed=indexed, keyword_rows=keyword_rows)
+
+
+def test_prune_removes_only_what_documentservice_no_longer_has(library, caplog):
+    assert mod.main([]) == 0
+    assert library.indexed() == {KEPT, GONE}, "no --prune: nothing removed"
+
+    with caplog.at_level("INFO"):
+        assert mod.main(["--prune", "--dry-run"]) == 0
+    assert "[dry-run] would prune sample.pdf" in caplog.text
+    assert "1 to prune" in caplog.text
+    assert library.indexed() == {KEPT, GONE}
+    assert library.keyword_rows(GONE) > 0
+
+    with caplog.at_level("INFO"):
+        assert mod.main(["--prune"]) == 0
+    assert "1 pruned" in caplog.text
+    assert library.indexed() == {KEPT}
+    assert library.keyword_rows(GONE) == 0
+    assert library.keyword_rows(KEPT) > 0
+    assert library.collection().get(ids=[S3_CHUNK])["ids"], "S3 documents are sme-ingest-s3's"
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (_dto(document_id=GONE), "still has it (status 'active')"),  # slipped between two pages
+        (DocSvcError("returned 503"), "could not check whether it still exists"),
+    ],
+)
+def test_prune_keeps_a_document_not_confirmed_gone(library, caplog, answer, reason):
+    library.env.fake_client.unlisted[GONE] = answer
+    assert mod.main(["--prune"]) == 0
+    assert library.indexed() == {KEPT, GONE}
+    assert reason in caplog.text
+
+
+def test_prune_removes_an_unlisted_document_marked_deleted(library):
+    library.env.fake_client.unlisted[GONE] = _dto(document_id=GONE, deleted=True)
+    assert mod.main(["--prune"]) == 0
+    assert library.indexed() == {KEPT}
+
+
+def test_prune_keeps_a_listed_document_that_fails(library, monkeypatch):
+    def fail(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(mod, "_process_document", fail)
+    assert mod.main(["--prune"]) == 0
+    assert library.indexed() == {KEPT}
+
+
+@pytest.mark.parametrize("listing", [[], [_dto(document_id="dddddddd-0000-0000-0000-00000000000c")]])
+def test_prune_that_would_remove_everything_needs_allow_empty(library, capsys, listing):
+    """An empty listing, or another DocumentService: none of what was indexed is in it."""
+    library.env.documents[:] = listing
+    for _ in range(2):  # a refused run changes nothing, so the next one is refused too
+        assert mod.main(["--prune"]) == 2
+        assert "--allow-empty-prune" in capsys.readouterr().err
+        assert library.indexed() == {KEPT, GONE}
+
+    assert mod.main(["--prune", "--allow-empty-prune"]) == 0
+    assert library.indexed() == {doc["documentId"] for doc in listing}
+    assert library.collection().get(ids=[S3_CHUNK])["ids"]
+
+
+def test_a_failed_listing_exits_1_and_prunes_nothing(library, monkeypatch):
+    def broken(**kwargs):
+        yield _dto(document_id=KEPT)
+        raise DocSvcError("page 2 returned 500")
+
+    monkeypatch.setattr(library.env.fake_client, "iter_documents", broken)
+    assert mod.main(["--prune"]) == 1
+    assert library.indexed() == {KEPT, GONE}
+
+
+@pytest.mark.parametrize(
+    "extra", [["--limit", "1"], ["--category", "Manual"], ["--source", "S"], ["--tag", "serial:1"], ["--backfill-tags"], ["--build-lexical-index"]]
+)
+def test_prune_is_refused_without_a_complete_normal_run(library, capsys, extra):
+    assert mod.main(["--prune", *extra]) == 2
+    assert extra[0] in capsys.readouterr().err
+    assert library.indexed() == {KEPT, GONE}

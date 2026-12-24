@@ -51,7 +51,7 @@ path.
 - [`procedures/kubernetes-deployment.md`](procedures/kubernetes-deployment.md) —
   deploy to Kubernetes with the Helm chart in `charts/chatbotv2/`
 - [`procedures/docsvc-ingestion.md`](procedures/docsvc-ingestion.md) — run the
-  DocumentService ingestion pipeline, incl. `--backfill-tags`
+  DocumentService ingestion pipeline, incl. `--prune` and `--backfill-tags`
 - [`procedures/s3-ingestion.md`](procedures/s3-ingestion.md) — index the
   documents of an S3-compatible bucket (Cubbit DS3, MinIO, AWS S3) with
   `sme-ingest-s3`, incl. the metadata conventions and `--prune`

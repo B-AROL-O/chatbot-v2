@@ -18,6 +18,10 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+# Document ids of the S3 source start with this; DocumentService ids (UUIDs) never do. It is
+# what tells the two apart in the collection they share, so that each --prune keeps to its own.
+S3_DOCUMENT_ID_PREFIX = "s3-"
+
 # Metadata that says which content a chunk holds, not what the source says about its
 # document: refreshing a document's metadata never changes them.
 _CONTENT_KEYS = frozenset({"version_id", "version_number", "page", "chunk"})

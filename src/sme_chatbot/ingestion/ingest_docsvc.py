@@ -46,7 +46,7 @@ import chromadb
 import pymupdf4llm
 
 from sme_chatbot import config
-from sme_chatbot.clients.docsvc import DocSvcAuthError, DocSvcClient, DocSvcNotReady
+from sme_chatbot.clients.docsvc import DocSvcAuthError, DocSvcClient, DocSvcError, DocSvcNotFound, DocSvcNotReady
 from sme_chatbot.ingestion import pipeline
 
 logger = logging.getLogger(__name__)
@@ -531,6 +531,76 @@ def _process_document(
 
 
 # ---------------------------------------------------------------------------
+# Prune: documents that DocumentService no longer lists
+# ---------------------------------------------------------------------------
+def _indexed_documents(collection) -> dict[str, str]:
+    """``document_id -> one of its chunk ids`` of every indexed DocumentService document.
+
+    Taken from the chunk ids, which name their document. S3 documents, in the same
+    collection, are left out: they are ``sme-ingest-s3 --prune``'s.
+    """
+    found: dict[str, str] = {}
+    for chunk_id in collection.get(include=[])["ids"]:
+        document_id, sep, _ = chunk_id.partition("::")
+        if sep and not document_id.startswith(pipeline.S3_DOCUMENT_ID_PREFIX):
+            found.setdefault(document_id, chunk_id)
+    return found
+
+
+def _prune(
+    stale: dict[str, str], *, client: DocSvcClient, collection, dry_run: bool, lexical=None
+) -> tuple[int, int]:
+    """Remove the ``stale`` documents (as ``_indexed_documents`` returns them) that are gone.
+
+    Not being listed is not enough: the listing is read page by page, so a document can slip
+    between two pages when others are deleted meanwhile. Each one is looked up by its id, and
+    removed only if DocumentService does not have it or marks it deleted.
+
+    Returns how many were removed (with ``dry_run``, would be) and how many failed.
+    """
+    pruned = failed = 0
+    for document_id, chunk_id in sorted(stale.items()):
+        _, stored = pipeline.first_chunk(collection, ids=[chunk_id]) or (chunk_id, {})
+        display_name = stored.get("filename") or document_id
+        try:
+            current = client.get_document(document_id)
+        except DocSvcNotFound:
+            current = {"deleted": True}
+        except Exception as exc:
+            logger.warning("Keeping %s: could not check whether it still exists: %s", display_name, exc)
+            failed += 1
+            continue
+        if not current.get("deleted"):
+            logger.warning(
+                "Keeping %s (document_id=%s): not in the listing, but DocumentService still has it (status %r)",
+                display_name,
+                document_id,
+                current.get("status"),
+            )
+            continue
+        if dry_run:
+            logger.info("[dry-run] would prune %s: no longer in DocumentService", display_name)
+            pruned += 1
+            continue
+        try:
+            pipeline.remove_document(
+                collection,
+                document_id=document_id,
+                stored=stored,
+                batch_size=ADD_BATCH_SIZE,
+                display_name=display_name,
+                lexical=lexical,
+            )
+        except Exception as exc:
+            logger.warning("Failed to prune %s: %s", display_name, exc)
+            failed += 1
+            continue
+        logger.info("Pruned %s: no longer in DocumentService", display_name)
+        pruned += 1
+    return pruned, failed
+
+
+# ---------------------------------------------------------------------------
 # Lexical index build (plan WP1): FTS5 side table from the existing
 # collection — no download, no re-embedding, no DocumentService credentials.
 # ---------------------------------------------------------------------------
@@ -706,6 +776,22 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="List documents and parse decisions only; no download/embed/write",
     )
     parser.add_argument(
+        "--prune",
+        action="store_true",
+        help=(
+            "Also remove the documents that are no longer in DocumentService. Needs a complete "
+            "listing: refused with --limit, --category, --source and --tag"
+        ),
+    )
+    parser.add_argument(
+        "--allow-empty-prune",
+        action="store_true",
+        help=(
+            "Let --prune remove every indexed DocumentService document when the listing has none of "
+            "them (by default that is refused, in case it is the wrong DocumentService)"
+        ),
+    )
+    parser.add_argument(
         "--backfill-tags",
         action="store_true",
         help=(
@@ -740,6 +826,16 @@ def main(argv: list[str] | None = None) -> int:
 
     args = build_arg_parser().parse_args(argv)
 
+    if args.prune:
+        if args.backfill_tags or args.build_lexical_index:
+            print("--prune goes with a normal run, not with --backfill-tags or --build-lexical-index.", file=sys.stderr)
+            return 2
+        partial = [name for name in ("limit", "category", "source", "tag") if getattr(args, name) is not None]
+        if partial:
+            flags = ", ".join(f"--{name}" for name in partial)
+            print(f"--prune needs a complete listing of DocumentService; drop {flags}.", file=sys.stderr)
+            return 2
+
     if args.build_lexical_index:
         chroma = chromadb.PersistentClient(path=str(Path(config.CHROMA_DOCSVC_DIR)))
         try:
@@ -770,17 +866,37 @@ def main(argv: list[str] | None = None) -> int:
 
         lexical = LexicalIndex(config.LEXICAL_INDEX_PATH)
 
-    counts = dict.fromkeys(("added", "refreshed", "removed", "patched", "skipped", "version_mismatch", "failed"), 0)
+    counts = dict.fromkeys(
+        ("added", "refreshed", "removed", "patched", "skipped", "version_mismatch", "failed", "pruned"), 0
+    )
+    stale: dict[str, str] = {}
 
     try:
-        for doc in _iter_filtered_documents(
+        documents = _iter_filtered_documents(
             client,
             category=args.category,
             source=args.source,
             tag=_parse_tag(args.tag),
             page_size=args.page_size,
             limit=args.limit,
-        ):
+        )
+        if args.prune:
+            # The whole listing first: a refused run must not index anything, or the next one
+            # would find those documents listed and go ahead.
+            documents = list(documents)
+            listed = {str(doc.get("documentId")) for doc in documents}
+            indexed = _indexed_documents(collection)
+            stale = {document_id: chunk_id for document_id, chunk_id in indexed.items() if document_id not in listed}
+            if stale and len(stale) == len(indexed) and not args.allow_empty_prune:
+                print(
+                    f"None of the {len(indexed)} DocumentService documents indexed is in the listing of "
+                    f"{config.DOCSVC_BASE_URL!r}: nothing was changed. If they were all deleted on purpose, "
+                    "pass --allow-empty-prune to remove them.",
+                    file=sys.stderr,
+                )
+                return 2
+
+        for doc in documents:
             try:
                 if args.backfill_tags:
                     outcome = _backfill_document_tags(doc, collection=collection, dry_run=args.dry_run)
@@ -801,6 +917,14 @@ def main(argv: list[str] | None = None) -> int:
                 outcome = "failed"
 
             counts[outcome] = counts.get(outcome, 0) + 1
+
+        counts["pruned"], failed = _prune(
+            stale, client=client, collection=collection, dry_run=args.dry_run, lexical=lexical
+        )
+        counts["failed"] += failed
+    except DocSvcError as exc:
+        logger.error("Listing the documents failed: %s%s", exc, ". Nothing was pruned." if args.prune else "")
+        return 1
     finally:
         client.close()
         if lexical is not None:
@@ -817,12 +941,14 @@ def main(argv: list[str] | None = None) -> int:
         )
     else:
         logger.info(
-            "Done. %d added, %d refreshed, %d removed, %d skipped, %d failed, collection size: %d",
+            "Done. %d added, %d refreshed, %d removed, %d skipped, %d failed, %d %s, collection size: %d",
             counts["added"],
             counts["refreshed"],
             counts["removed"],
             counts["skipped"],
             counts["failed"],
+            counts["pruned"],
+            "to prune" if args.dry_run else "pruned",
             collection.count(),
         )
     return 0

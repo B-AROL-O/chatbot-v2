@@ -19,6 +19,11 @@ indexed get their current access data. `--dry-run` lists what would change.
   unversioned bucket. Nothing is downloaded or embedded again
 - Fixed: a document that DocumentService marks deleted is removed from the
   collection and the keyword index. It used to stay searchable
+- `sme-ingest-docsvc --prune` also removes the documents that DocumentService
+  no longer lists, after checking each one by its id. It is refused without a
+  complete listing, or when the listing has none of the indexed documents
+  (`--allow-empty-prune` overrides that). See
+  `docs/procedures/docsvc-ingestion.md`
 - Changed: a DocumentService document's `metadata` can no longer set `serial`,
   which comes from its tags only, nor a key the pipeline sets (`document_id`,
   `source`, `filename`, ...)

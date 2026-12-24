@@ -110,7 +110,7 @@ Runtime — answering a chat message
 | `src/sme_chatbot/tools/docsvc_rag.py` | `search_documents` (hybrid dense + BM25, RRF-fused) and `read_pages` over the DocumentService collection, with `access_filter.py`-built identity/scope filters; `resolve_serial` scopes a conversation to the matricola it names |
 | `src/sme_chatbot/tools/lexical_index.py` | SQLite FTS5 keyword index over the same chunk ids (`sme-ingest-docsvc --build-lexical-index`). A recall aid only: hits are re-fetched from Chroma under the caller's `where`, which stays the access gate |
 | `src/sme_chatbot/clients/docsvc.py` | DocumentService REST client (MSAL client-credentials, paging, presigned download) |
-| `src/sme_chatbot/ingestion/ingest_docsvc.py` | DocumentService → ChromaDB ingestion pipeline; CLI entry point `sme-ingest-docsvc` |
+| `src/sme_chatbot/ingestion/ingest_docsvc.py` | DocumentService → ChromaDB ingestion pipeline; CLI entry point `sme-ingest-docsvc`; `--prune` removes documents no longer in DocumentService, each confirmed by id |
 | `src/sme_chatbot/ingestion/ingest_s3.py` | S3-compatible bucket → the same collection (`source = S3_SOURCE_LABEL`); CLI `sme-ingest-s3`. Business keys from `x-amz-meta-*`, else `S3_KEY_PATTERN`; `--prune` removes vanished objects only after a complete listing. See `docs/procedures/s3-ingestion.md` and ADR-0006 |
 | `src/sme_chatbot/clients/s3.py` | Read-only S3 client (`ListObjectsV2`/`HeadObject`/`GetObject`); downloads pinned to the listed version with `IfMatch`/`VersionId`; boto3 imported on first use |
 | `src/sme_chatbot/ingestion/pipeline.py` | Write step shared by both ingestors: embed, add, stale-version delete, lexical-index sync; `refresh_metadata` brings an indexed document's access keys in line with its source on every run |

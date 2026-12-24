@@ -23,6 +23,7 @@ from sme_chatbot.clients.docsvc import (
     DocSvcAuthError,
     DocSvcClient,
     DocSvcError,
+    DocSvcNotFound,
     DocSvcNotReady,
     DocSvcSettings,
     TokenProvider,
@@ -223,6 +224,27 @@ def test_retry_on_one_500_then_success():
 
     assert doc == {"documentId": "doc-y"}
     assert len(route.calls) == 2
+
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_a_document_that_does_not_exist_has_its_own_error(status):
+    """`sme-ingest-docsvc --prune` deletes on this one, so no other failure may raise it."""
+    with respx.mock(base_url=BASE_URL) as mock:
+        route = mock.get("/api/v1/documents/doc-z").mock(return_value=httpx.Response(status))
+        client = DocSvcClient(settings=make_settings(), token_provider=FakeTokenProvider())
+        with pytest.raises(DocSvcNotFound):
+            client.get_document("doc-z")
+    assert len(route.calls) == 1
+
+
+@pytest.mark.parametrize("status", [401, 403, 500])
+def test_any_other_failure_is_not_taken_for_a_missing_document(status):
+    with respx.mock(base_url=BASE_URL) as mock:
+        mock.get("/api/v1/documents/doc-z").mock(return_value=httpx.Response(status))
+        client = DocSvcClient(settings=make_settings(), token_provider=FakeTokenProvider())
+        with pytest.raises(DocSvcError) as caught:
+            client.get_document("doc-z")
+    assert not isinstance(caught.value, DocSvcNotFound)
 
 
 def test_retries_exhausted_raises_docsvc_error():
