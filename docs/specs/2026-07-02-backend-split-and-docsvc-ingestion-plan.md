@@ -210,6 +210,7 @@ class RequestIdentity:
 | `LLM_BASE_URL` | — (required by backend) | backend |
 | `LLM_API_TOKEN` | `""` | backend |
 | `LLM_MODEL` | `gpt-6-luna` | backend |
+| `API_HOST` | `127.0.0.1` (`0.0.0.0` in the Docker image) | backend |
 | `AUTH_MODE` | `dev` | backend |
 | `JWT_TENANT_ID`, `JWT_AUDIENCE` | unset (required when `AUTH_MODE=jwt`) | backend |
 | `CHROMA_CDO_DIR` | `data/chroma_cdo_db` | backend tools |

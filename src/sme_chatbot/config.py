@@ -107,6 +107,11 @@ CHAT_PRE_SEARCH_RESULTS = _get_optional("CHAT_PRE_SEARCH_RESULTS", int)
 DEFAULT_TOOL_CONCURRENCY = 4
 CHAT_TOOL_CONCURRENCY = _get_positive_int("CHAT_TOOL_CONCURRENCY", DEFAULT_TOOL_CONCURRENCY)
 
+# Address `sme-chatbot-api` listens on. Loopback by default, because AUTH_MODE defaults to dev,
+# which answers anyone. In a container it must be 0.0.0.0 to be reachable from outside it: the
+# Dockerfile sets that, and what is published is decided there (compose ports, Service).
+API_HOST = os.environ.get("API_HOST", "").strip() or "127.0.0.1"
+
 # --- Auth ----------------------------------------------------------------
 
 # "dev" or "jwt", any case (normalised here, validated by ``check_auth_settings``). The check

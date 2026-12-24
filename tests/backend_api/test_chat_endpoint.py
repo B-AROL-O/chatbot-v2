@@ -13,6 +13,9 @@ these tests do not depend on the developer's real ``.env``.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 import threading
 
 import pytest
@@ -844,3 +847,21 @@ def test_a_body_over_the_limit_returns_413_before_anything_reads_it(app_client, 
 
 def _never_called(**_kwargs):
     raise AssertionError("the chat loop must not start")
+
+
+# ---------------------------------------------------------------------------
+# sme-chatbot-api: the address it listens on
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("value", "host"), [(None, "127.0.0.1"), ("", "127.0.0.1"), ("0.0.0.0", "0.0.0.0")])
+def test_the_api_listens_on_loopback_unless_told_otherwise(value, host):
+    """In its own process: the setting is read when config is imported."""
+    env = {k: v for k, v in os.environ.items() if k != "API_HOST"} | ({} if value is None else {"API_HOST": value})
+    code = (
+        "import dotenv; dotenv.load_dotenv = lambda *a, **k: False\n"  # not the developer's .env
+        "import uvicorn; uvicorn.run = lambda app, **kwargs: print('HOST', kwargs['host'])\n"
+        "from sme_chatbot.api import main; main.create_app = lambda: None; main.cli()"
+    )
+    run = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60, check=False)
+    assert f"HOST {host}\n" in run.stdout, run.stderr

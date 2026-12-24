@@ -182,6 +182,11 @@ Docker host and not from the network. To reach them from another machine, set
 authenticating proxy in front: in dev mode the API answers anyone with every
 document and the whole CDO database, and the Gradio UI has no login.
 
+Inside its container the API listens on every interface (`API_HOST=0.0.0.0`,
+set by the image and by `docker-compose.yml`), or the published port would not
+reach it. Run without Docker, `sme-chatbot-api` listens on `127.0.0.1` unless
+`API_HOST` says otherwise.
+
 ---
 
 ## Environment variables

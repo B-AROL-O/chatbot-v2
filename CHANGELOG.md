@@ -8,6 +8,8 @@ Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 Security fixes. After upgrading, run `sme-ingest-docsvc` once without filters
 or `--limit` (and `sme-ingest-s3` if you use it), so that documents already
 indexed get their current access data. `--dry-run` lists what would change.
+If you run `sme-chatbot-api` without Docker and reach it from another machine,
+set `API_HOST=0.0.0.0`, with `AUTH_MODE=jwt` or an authenticating proxy.
 
 - Changed: `REQUIRE_SCOPE=true` with an empty `ENABLED_DOMAINS` serves only the
   documents domain. The sample domains ignore the request's scope, so they
@@ -34,6 +36,10 @@ indexed get their current access data. `--dry-run` lists what would change.
   characters, `history` to 500 turns and 400,000 characters (`422`), the whole
   body to 4 MiB (`413`). The Gradio frontend tells the user to shorten the
   question or start a new conversation. See `docs/procedures/api-reference.md`
+- Changed: `sme-chatbot-api` listens on `127.0.0.1` by default instead of every
+  interface, because `AUTH_MODE` defaults to `dev`. `API_HOST` sets the address.
+  The Docker image and `docker-compose.yml` set it to `0.0.0.0`, so containers
+  work as before
 
 ## 2.4.0 — 2026-12-21
 

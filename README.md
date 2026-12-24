@@ -179,7 +179,7 @@ cp .env.example .env   # edit DOCSVC_* creds, plus LLM_BASE_URL / LLM_API_TOKEN 
 uv run sme-ingest-docsvc --limit 5       # -> data/chroma_docsvc_db
 
 # 3. Start the backend
-uv run sme-chatbot-api                   # FastAPI on http://localhost:8000
+uv run sme-chatbot-api                   # FastAPI on http://localhost:8000 (this machine only, see API_HOST)
 
 # 4. Start the Gradio frontend (separate terminal)
 uv run python frontends/gradio_app.py     # http://localhost:7860

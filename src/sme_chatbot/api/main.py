@@ -454,10 +454,10 @@ def _collect_response(
 
 
 def cli() -> None:
-    """Entry point for the ``sme-chatbot-api`` script — runs uvicorn on :8000."""
+    """Entry point for the ``sme-chatbot-api`` script — runs uvicorn on ``API_HOST``:8000."""
     import uvicorn
 
-    uvicorn.run(create_app(), host="0.0.0.0", port=8000, log_level=config.LOG_LEVEL.lower())
+    uvicorn.run(create_app(), host=config.API_HOST, port=8000, log_level=config.LOG_LEVEL.lower())
 
 
 if __name__ == "__main__":

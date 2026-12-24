@@ -26,6 +26,10 @@ services:
     # with AUTH_MODE=jwt or behind an authenticating proxy.
     ports:
       - "${CHATBOT_BIND_ADDRESS:-127.0.0.1}:8000:8000"
+    environment:
+      # Inside the container. Set here so that an API_HOST in .env, meant for a
+      # native run, cannot make the published port unreachable.
+      - API_HOST=0.0.0.0
     env_file:
       - path: .env
         required: false

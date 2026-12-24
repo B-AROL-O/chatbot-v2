@@ -97,7 +97,7 @@ Runtime — answering a chat message
 
 | Path | Purpose |
 | ------ | --------- |
-| `src/sme_chatbot/api/main.py` | FastAPI app factory: `GET /health`, `GET /config`, `POST /chat/message` (SSE). Entry point `sme-chatbot-api` runs it on `:8000`. |
+| `src/sme_chatbot/api/main.py` | FastAPI app factory: `GET /health`, `GET /config`, `POST /chat/message` (SSE). Entry point `sme-chatbot-api` runs it on `API_HOST`:8000 (loopback by default; the Docker image sets `0.0.0.0`). Request size limits are in `api/schemas.py` |
 | `src/sme_chatbot/api/auth.py` | `get_identity` dependency: `AUTH_MODE=dev` (optional `X-User-Id` header) or `jwt` (Entra ID bearer token, JWKS fetched lazily). Tools only ever see the resulting `RequestIdentity` |
 | `src/sme_chatbot/core/chat.py` | Framework-agnostic streaming chat loop (`stream_chat`), ported from the old `make_chat_fn`. **Do not change the loop logic without understanding tool call accumulation.** |
 | `src/sme_chatbot/core/llm_api.py` | `LLM_API` switch: `chat_completions` (default) or `responses`. Adapts the `/v1/responses` stream into chat-completions-shaped chunks so `stream_chat`'s loop is the same on both |
