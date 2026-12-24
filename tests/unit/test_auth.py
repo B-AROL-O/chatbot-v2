@@ -6,17 +6,21 @@ JWKS, so ``_validate_jwt`` runs exactly as in production minus the download.
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import importlib
+import json
 import threading
 import time
 import traceback
 from types import SimpleNamespace
 
+import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import HTTPException
-from jose import jwk, jwt
 
 from sme_chatbot import config
 from sme_chatbot.api import auth
@@ -31,10 +35,8 @@ def _key_pair(kid: str):
     private_pem = private.private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
     )
-    public_pem = private.public_key().public_bytes(
-        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
-    )
-    public_jwk = {**jwk.construct(public_pem, "RS256").to_dict(), "kid": kid}
+    # No "alg", like the keys Entra publishes.
+    public_jwk = {**jwt.algorithms.RSAAlgorithm.to_jwk(private.public_key(), as_dict=True), "kid": kid}
     return private_pem, public_jwk
 
 
@@ -54,7 +56,12 @@ def _token(private=_PRIVATE, kid="k1", **overrides) -> str:
         "exp": now + 600,
         **overrides,
     }
-    return jwt.encode(claims, private, algorithm="RS256", headers={"kid": kid})
+    return _sign(claims, private, kid)
+
+
+def _sign(claims: dict, private=_PRIVATE, kid="k1") -> str:
+    # Not jwt.encode, which refuses the malformed claims some tests need.
+    return jwt.PyJWS().encode(json.dumps(claims).encode(), private, algorithm="RS256", headers={"kid": kid})
 
 
 @pytest.fixture()
@@ -95,20 +102,34 @@ def _rejected(token: str) -> str:
 
 
 def test_a_token_without_an_expiry_is_refused(jwks):
-    claims = jwt.get_unverified_claims(_token())
+    claims = jwt.decode(_token(), options={"verify_signature": False})
     del claims["exp"]
-    token = jwt.encode(claims, _PRIVATE, algorithm="RS256", headers={"kid": "k1"})
-    with pytest.raises(HTTPException) as exc:
-        auth.get_identity(f"Bearer {token}", None)
-    assert exc.value.status_code == 401
+    _rejected(_sign(claims))
 
 
 @pytest.mark.parametrize("claim", ["exp", "nbf", "iat"])
 @pytest.mark.parametrize("value", [None, [1], float("inf"), "soon"])
 def test_a_time_claim_that_is_not_a_number_is_a_401_not_a_500(jwks, claim, value):
-    with pytest.raises(HTTPException) as exc:
-        auth.get_identity(f"Bearer {_token(**{claim: value})}", None)
-    assert exc.value.status_code == 401
+    _rejected(_token(**{claim: value}))
+
+
+@pytest.mark.parametrize("aud", [1, True, [{"a": 1}], {AUDIENCE: 1}])
+def test_a_malformed_audience_is_a_401_not_a_500(jwks, aud):
+    _rejected(_token(aud=aud))
+
+
+@pytest.mark.parametrize("encoding", [serialization.Encoding.PEM, serialization.Encoding.DER])
+def test_the_public_key_is_not_accepted_as_an_hmac_secret(jwks, encoding):
+    """Anyone can read the public key: a token "signed" with it must not pass (CVE-2024-33663)."""
+    public = serialization.load_pem_private_key(_PRIVATE, None).public_key()
+    secret = public.public_bytes(encoding, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+    def b64(data: bytes) -> str:
+        return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+    header = b64(json.dumps({"alg": "HS256", "typ": "JWT", "kid": "k1"}).encode())
+    signed = f"{header}.{_token().split('.')[1]}"
+    _rejected(f"{signed}.{b64(hmac.new(secret, signed.encode(), hashlib.sha256).digest())}")
 
 
 # ---------------------------------------------------------------------------

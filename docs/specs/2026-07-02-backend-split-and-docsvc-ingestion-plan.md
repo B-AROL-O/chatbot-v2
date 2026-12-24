@@ -149,7 +149,7 @@ class RequestIdentity:
 ```
 
 - `AUTH_MODE=dev` (default): no `Authorization` required. `user_id` from optional `X-User-Id` header. `permitted_document_ids=None`, `scopes={}`.
-- `AUTH_MODE=jwt`: validate `Authorization: Bearer` against Entra ID (`python-jose`, JWKS from `https://login.microsoftonline.com/{tenant}/discovery/v2.0/keys`, audience from env). 401 on failure. Claim→scope mapping is a stub in this phase (returns unrestricted identity after validation) — the ACL mapping exercise (report §12.3) fills it in later.
+- `AUTH_MODE=jwt`: validate `Authorization: Bearer` against Entra ID (`PyJWT`, JWKS from `https://login.microsoftonline.com/{tenant}/discovery/v2.0/keys`, audience from env). 401 on failure. Claim→scope mapping is a stub in this phase (returns unrestricted identity after validation) — the ACL mapping exercise (report §12.3) fills it in later.
 - Handlers and tools never read headers/tokens; they receive `RequestIdentity` only.
 
 ### 4.3 DocSvc chunk metadata schema (ChromaDB collection `docsvc`)
@@ -229,7 +229,7 @@ class RequestIdentity:
 
 ### 4.6 New dependencies (added in WP1, used everywhere)
 
-`fastapi>=0.115`, `uvicorn>=0.30`, `sse-starlette>=2.1`, `httpx>=0.27`, `msal>=1.28`, `python-jose[cryptography]>=3.3`. Dev group: `respx>=0.21` (httpx mocking), `pytest-asyncio>=0.24`. HTTP client choice is **httpx everywhere new** (DocSvc client, Gradio frontend, tests); `requests` stays only in the untouched test suites.
+`fastapi>=0.115`, `uvicorn>=0.30`, `sse-starlette>=2.1`, `httpx>=0.27`, `msal>=1.28`, `pyjwt[crypto]>=2.15`. Dev group: `respx>=0.21` (httpx mocking), `pytest-asyncio>=0.24`. HTTP client choice is **httpx everywhere new** (DocSvc client, Gradio frontend, tests); `requests` stays only in the untouched test suites.
 
 ---
 
@@ -261,7 +261,7 @@ Sizes: S ≈ <150 changed lines, M ≈ 150–400, L ≈ 400+.
 ### WP3 — FastAPI backend (M) — depends on WP2
 
 1. `api/schemas.py`: `ChatRequest`, `ChatMessage`, `ChatResponse`, `Citation` exactly per §4.1.
-2. `api/auth.py`: `get_identity` dependency implementing §4.2 (`dev` + `jwt` modes; `jwt` validates signature/audience/expiry via `python-jose` with JWKS fetched at startup and cached; claim→scope mapping stubbed to unrestricted).
+2. `api/auth.py`: `get_identity` dependency implementing §4.2 (`dev` + `jwt` modes; `jwt` validates signature/audience/expiry via `PyJWT` with JWKS fetched at startup and cached; claim→scope mapping stubbed to unrestricted).
 3. `api/streaming.py`: `ChatEvent → ServerSentEvent(event=…, data=json)` mapper.
 4. `api/main.py`: `create_app()` factory; `GET /health`; `POST /chat/message` — resolves domain (422 unknown), builds OpenAI client from config (module-level singleton), returns `EventSourceResponse` when `stream=true` else runs the generator to completion and returns `ChatResponse`. Uncaught generator exception → `error` SSE event, and non-stream mode → 500 JSON. `cli()` entry point runs uvicorn
    on `:8000`.

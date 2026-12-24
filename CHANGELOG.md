@@ -59,6 +59,10 @@ their current access data. `--dry-run` lists what would change. If you run
   another variable, add it to the list there
 - Fixed: `search_documents` writes the customer's name to the log at `DEBUG`
   only. A search that found nothing for a customer used to log it at `INFO`
+- Changed: tokens are checked with PyJWT instead of python-jose, which has a
+  known forgery flaw without a fix (CVE-2026-85394; this API refused such
+  tokens already). A token issued in the future is now refused, and a
+  malformed audience gets `401` instead of `500`
 - Changed (Helm chart 0.4.0): `api.service.type` other than `ClusterIP` is
   refused unless `AUTH_MODE` is `jwt`, like an ingress to the api. The install
   notes warn when the Gradio Service is reachable from outside the cluster
