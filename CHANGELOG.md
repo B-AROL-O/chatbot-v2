@@ -43,6 +43,8 @@ set `API_HOST=0.0.0.0`, with `AUTH_MODE=jwt` or an authenticating proxy.
 - Fixed: the Gradio page no longer loads images, audio or video from other
   servers, which an answer built from a malicious document could use to send
   the conversation out. Other clients that render answers need the same
+- Fixed: `sme-ingest-docsvc` no longer writes the signed download URLs to its
+  log, nor to the message of a failed download
 
 ## 2.4.0 — 2026-12-21
 

@@ -32,6 +32,10 @@ from sme_chatbot import config
 
 logger = logging.getLogger(__name__)
 
+# httpx logs the full URL of every request at INFO. A presigned download URL works for
+# whoever holds it, and logs are shipped (Loki, OTLP), so no LOG_LEVEL may turn this on.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
 API_PREFIX = "/api/v1/documents"
 DEFAULT_TIMEOUT = 30.0
 MAX_PAGE_SIZE = 100
@@ -320,6 +324,8 @@ class DocSvcClient:
         obtaining the link, via a bare ``httpx`` request carrying no
         ``Authorization`` header (the SAS token in the URL is the only auth
         the blob endpoint expects/accepts).
+
+        A failed blob GET raises ``DocSvcError`` without the URL: callers log it.
         """
         link = self.get_download_link(document_id)
         url = link["url"]
@@ -327,10 +333,15 @@ class DocSvcClient:
         dest = Path(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
 
-        with httpx.stream("GET", url, timeout=DEFAULT_TIMEOUT) as response:
-            response.raise_for_status()
-            with dest.open("wb") as fh:
-                for chunk in response.iter_bytes():
-                    fh.write(chunk)
+        try:
+            with httpx.stream("GET", url, timeout=DEFAULT_TIMEOUT) as response:
+                if not response.is_success:
+                    raise DocSvcError(f"Downloading document {document_id} failed: HTTP {response.status_code}")
+                with dest.open("wb") as fh:
+                    for chunk in response.iter_bytes():
+                        fh.write(chunk)
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
+            # `from None`: the original message can hold the URL, and a traceback would print it.
+            raise DocSvcError(f"Downloading document {document_id} failed: {type(exc).__name__}") from None
 
         return dest

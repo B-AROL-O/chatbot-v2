@@ -72,6 +72,10 @@ a run that lists the document:
 A document's machine (`serial`) is taken from its tags only. The same key in its
 `metadata` object is ignored, with a warning when the two differ.
 
+**Logs hold no download links.** Files are downloaded from short-lived signed
+URLs, which work for whoever has them. They are never logged, at any
+`LOG_LEVEL`: a failed download shows the document and the HTTP status only.
+
 Useful filters: `--category`, `--source`, `--tag key:value`, `--page-size`
 (listing page size, default 50, capped at 100 server-side).
 
