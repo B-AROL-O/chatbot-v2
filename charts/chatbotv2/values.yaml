@@ -78,6 +78,7 @@ api:
   # stores are files on disk, one copy per volume.
   replicaCount: 1
   service:
+    # Any other type (NodePort, LoadBalancer) requires AUTH_MODE=jwt.
     type: ClusterIP
     port: 8000
   resources: {}
@@ -133,6 +134,8 @@ gradio:
   # frontend's fallback domain list matches the backend.
   config: {}
   service:
+    # The frontend has no login: with NodePort or LoadBalancer, whoever reaches
+    # it can query every document. See `ingress` below.
     type: ClusterIP
     port: 7860
   resources: {}

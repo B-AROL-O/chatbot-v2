@@ -235,11 +235,12 @@ so whoever reaches it can query every document. Keep its host internal, or put
 authentication in front of it at the ingress: for example
 [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/), or the
 ingress-nginx `nginx.ingress.kubernetes.io/auth-url` and `auth-signin`
-annotations. The install notes warn when the ingress routes to the frontend.
+annotations. A `gradio.service.type` of `NodePort` or `LoadBalancer` goes
+around the ingress and its authentication. The install notes warn about both.
 
 **The API needs `AUTH_MODE=jwt` to be exposed.** In `dev` mode it trusts every
-caller, so the chart refuses an ingress path to `api` unless
-`config.AUTH_MODE` is `jwt`. Set `gradio.enabled: false` in that setup:
+caller, so the chart refuses an ingress path to `api`, and any
+`api.service.type` other than `ClusterIP`, unless `config.AUTH_MODE` is `jwt`. Set `gradio.enabled: false` in that setup:
 [`ci/api-only-values.yaml`](../../charts/chatbotv2/ci/api-only-values.yaml) is
 an example.
 

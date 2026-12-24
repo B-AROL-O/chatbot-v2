@@ -45,6 +45,9 @@ set `API_HOST=0.0.0.0`, with `AUTH_MODE=jwt` or an authenticating proxy.
   the conversation out. Other clients that render answers need the same
 - Fixed: `sme-ingest-docsvc` no longer writes the signed download URLs to its
   log, nor to the message of a failed download
+- Changed (Helm chart 0.4.0): `api.service.type` other than `ClusterIP` is
+  refused unless `AUTH_MODE` is `jwt`, like an ingress to the api. The install
+  notes warn when the Gradio Service is reachable from outside the cluster
 
 ## 2.4.0 — 2026-12-21
 

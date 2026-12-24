@@ -74,6 +74,11 @@ expect_error "gradio with AUTH_MODE=jwt" "the Gradio frontend sends no bearer to
 expect_error "ingress to the api in dev mode (default)" 'routes to the api, but config.AUTH_MODE is "dev"' \
   -f "$MIN" --set ingress.enabled=true --set 'ingress.hosts[0].host=h' \
   --set 'ingress.hosts[0].paths[0].path=/' --set 'ingress.hosts[0].paths[0].backend=api'
+for type in LoadBalancer NodePort; do
+  expect_error "api Service of type $type in dev mode (default)" \
+    "api.service.type=$type makes the api reachable" \
+    -f "$MIN" --set api.service.type="$type"
+done
 
 echo "== defaults (minimal values)"
 out="$(render -f "$MIN")"
@@ -125,10 +130,16 @@ echo "== api only, AUTH_MODE=jwt"
 out="$(render -f "$CHART/ci/api-only-values.yaml")"
 expect_no_match "no frontend" "app.kubernetes.io/component: gradio" "$out"
 expect_match "ingress routes to the api" "name: t-chatbotv2-api" "$out"
+out="$(render -f "$CHART/ci/api-only-values.yaml" --set api.service.type=LoadBalancer --show-only templates/api-service.yaml)"
+expect_match "with jwt the api Service may be a LoadBalancer" "type: LoadBalancer" "$out"
 notes="$(helm install t "$CHART" --dry-run=client -f "$FULL" 2>&1)"
 expect_match "install notes warn about the unauthenticated frontend" "has no login" "$notes"
 notes="$(helm install t "$CHART" --dry-run=client -f "$CHART/ci/api-only-values.yaml" 2>&1)"
 expect_no_match "no such warning without a frontend" "has no login" "$notes"
+notes="$(helm install t "$CHART" --dry-run=client -f "$MIN" 2>&1)"
+expect_no_match "no such warning for a ClusterIP frontend" "has no login" "$notes"
+notes="$(helm install t "$CHART" --dry-run=client -f "$MIN" --set gradio.service.type=NodePort 2>&1)"
+expect_match "install notes warn about a NodePort frontend" "gradio.service.type is NodePort" "$notes"
 liveness="$(helm template t "$CHART" -f "$MIN" --show-only templates/api-deployment.yaml | grep -A6 'livenessProbe:')"
 expect_match "liveness tolerates a busy backend" "failureThreshold: 10" "$liveness"
 
