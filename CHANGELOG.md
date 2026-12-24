@@ -48,6 +48,8 @@ set `API_HOST=0.0.0.0`, with `AUTH_MODE=jwt` or an authenticating proxy.
 - Changed (Helm chart 0.4.0): `api.service.type` other than `ClusterIP` is
   refused unless `AUTH_MODE` is `jwt`, like an ingress to the api. The install
   notes warn when the Gradio Service is reachable from outside the cluster
+- The release workflow gives write access only to the jobs that publish, and
+  every GitHub action is pinned to a commit
 
 ## 2.4.0 — 2026-12-21
 

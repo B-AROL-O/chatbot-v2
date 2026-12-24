@@ -226,6 +226,9 @@ That file also records *why* each rule group is on and why `BLE001` is
 deliberately off. Change the rule set there, not per-file with `# noqa` —
 `RUF100` is enabled, so a `noqa` that suppresses nothing is itself an error.
 
+In the workflows, pin every action to a commit SHA with its version in a
+comment (`uses: actions/checkout@<sha> # v7.0.1`); Dependabot updates both.
+
 To reproduce the non-Python linters (markdown, shellcheck, JSON, hadolint,
 actionlint, gitleaks), run the pinned image over a clean checkout:
 
