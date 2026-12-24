@@ -79,6 +79,28 @@ _NO_ANSWER_MESSAGE = (
 )
 
 
+_MESSAGE_TOO_LONG = "⚠️ La domanda è troppo lunga. Accorciala e riprova."
+_CONVERSATION_TOO_LONG = "⚠️ La conversazione è diventata troppo lunga. Iniziane una nuova per continuare."
+
+
+def _too_long_message(status_code: int, body: bytes) -> str | None:
+    """What to tell the user when the backend refused a request for its size, else ``None``.
+
+    ``413`` is the whole request; a ``422`` names the field that broke its rule.
+    """
+    if status_code == 413:
+        return _CONVERSATION_TOO_LONG
+    if status_code != 422:
+        return None
+    try:
+        fields = {error["loc"][1] for error in json.loads(body)["detail"]}
+    except (ValueError, LookupError, TypeError):  # another 422, e.g. an unknown domain
+        return None
+    if "message" in fields:
+        return _MESSAGE_TOO_LONG
+    return _CONVERSATION_TOO_LONG if "history" in fields else None
+
+
 def _friendly_backend_down_message(api_url: str) -> str:
     return (
         "⚠️ Non riesco a contattare il backend del chatbot "
@@ -336,7 +358,7 @@ def stream_chat_response(
             if response.status_code != 200:
                 body = response.read()
                 logger.warning("Backend returned HTTP %s: %r", response.status_code, body[:500])
-                yield _friendly_backend_down_message(api_url)
+                yield _too_long_message(response.status_code, body) or _friendly_backend_down_message(api_url)
                 return
 
             for event, data in _parse_sse_stream(response.iter_lines()):

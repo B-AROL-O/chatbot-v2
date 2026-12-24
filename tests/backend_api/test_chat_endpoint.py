@@ -12,6 +12,7 @@ these tests do not depend on the developer's real ``.env``.
 
 from __future__ import annotations
 
+import json
 import threading
 
 import pytest
@@ -786,3 +787,60 @@ def test_requiring_a_scope_stops_serving_the_domains_that_ignore_it(_clean_confi
     for domain in ("sample_cdo", "sample_manuals"):
         body = {"domain": domain, "message": "ordini?", "stream": False, "scope": {"machines": []}}
         assert client.post("/chat/message", json=body).status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# Size limits: everything in a request goes to the LLM
+# ---------------------------------------------------------------------------
+
+
+def _request(message="hi", history=(), **extra) -> dict:
+    return {"domain": "sample_manuals", "message": message, "history": list(history), "stream": False, **extra}
+
+
+def _turns(count: int, chars: int, char: str = "x") -> list[dict]:
+    return [{"role": "user", "content": char * chars}] * count
+
+
+FULL_TURN = schemas.MAX_HISTORY_CHARS // schemas.MAX_HISTORY_MESSAGES
+
+
+def test_a_request_at_every_limit_is_served(app_client, set_stream_chat):
+    """In its longest encoding too, or the body limit would refuse what the field limits allow."""
+    set_stream_chat(_fake_full_turn)
+    history = _turns(schemas.MAX_HISTORY_MESSAGES, FULL_TURN, "è")
+    scope = {"machines": [f"M{i:019d}" for i in range(schemas.MAX_SCOPE_MACHINES)]}
+    body = json.dumps(_request("è" * schemas.MAX_MESSAGE_CHARS, history, scope=scope), ensure_ascii=True)
+    resp = app_client.post("/chat/message", content=body, headers={"content-type": "application/json"})
+    assert resp.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("field", "request_body"),
+    [
+        ("message", _request("x" * (schemas.MAX_MESSAGE_CHARS + 1))),
+        ("history", _request(history=_turns(schemas.MAX_HISTORY_MESSAGES + 1, 1))),
+        ("history", _request(history=_turns(schemas.MAX_HISTORY_MESSAGES, FULL_TURN + 1))),
+    ],
+    ids=["message", "history-turns", "history-text"],
+)
+def test_a_field_over_its_limit_returns_422_and_names_it(app_client, set_stream_chat, field, request_body):
+    set_stream_chat(_never_called)
+    resp = app_client.post("/chat/message", json=request_body)
+    assert resp.status_code == 422
+    assert resp.json()["detail"][0]["loc"] == ["body", field]
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+def test_a_body_over_the_limit_returns_413_before_anything_reads_it(app_client, set_stream_chat, monkeypatch, chunked):
+    """Also without a declared length, and without a token: a caller must not need one to be refused."""
+    set_stream_chat(_never_called)
+    monkeypatch.setattr(config, "AUTH_MODE", "jwt")
+    body = b'{"domain": "' + b"x" * schemas.MAX_BODY_BYTES + b'"}'
+    content = (body[i : i + 65536] for i in range(0, len(body), 65536)) if chunked else body
+    resp = app_client.post("/chat/message", content=content, headers={"content-type": "application/json"})
+    assert resp.status_code == 413
+
+
+def _never_called(**_kwargs):
+    raise AssertionError("the chat loop must not start")

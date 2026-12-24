@@ -8,11 +8,20 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 # Largest ``scope.machines`` accepted. Well below the ~32k SQL parameters at which
 # Chroma rejects a ``$in`` filter; a 10k-serial filter costs ~25 ms per query.
 MAX_SCOPE_MACHINES = 10_000
+
+# Limits on the text of one request, all of which goes to the LLM on every call of the turn.
+# Far above real use: 20,000 characters are about 8 pages, 400,000 about 100k tokens.
+MAX_MESSAGE_CHARS = 20_000
+MAX_HISTORY_MESSAGES = 500
+MAX_HISTORY_CHARS = 400_000
+# The whole body, checked before it is parsed or the caller authenticated. It leaves room for
+# a request at every limit above, even with each character escaped as ``\uXXXX`` (6 bytes).
+MAX_BODY_BYTES = 4 * 1024 * 1024
 
 
 class ChatMessage(BaseModel):
@@ -39,13 +48,24 @@ class ChatScope(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    """``POST /chat/message`` request body."""
+    """``POST /chat/message`` request body.
+
+    A ``message`` or ``history`` over its limit is a ``422``, never cut short: the caller
+    knows better than the backend which turns to drop.
+    """
 
     domain: str
-    message: str
-    history: list[ChatMessage] = Field(default_factory=list)
+    message: str = Field(max_length=MAX_MESSAGE_CHARS)
+    history: list[ChatMessage] = Field(default_factory=list, max_length=MAX_HISTORY_MESSAGES)
     stream: bool = True
     scope: ChatScope | None = None
+
+    @field_validator("history")
+    @classmethod
+    def _limit_history_text(cls, history: list[ChatMessage]) -> list[ChatMessage]:
+        if sum(len(turn.content) for turn in history) > MAX_HISTORY_CHARS:
+            raise ValueError(f"history should have at most {MAX_HISTORY_CHARS} characters in total")
+        return history
 
 
 class Citation(BaseModel):

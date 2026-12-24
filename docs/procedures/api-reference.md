@@ -133,10 +133,28 @@ Request body:
 | Field | Required | Notes |
 | ----- | -------- | ----- |
 | `domain` | yes | One of the `GET /health` domain keys (`sample_cdo`, `sample_manuals`, `documents` by default; `ENABLED_DOMAINS` and `REQUIRE_SCOPE` can leave some out). Unknown or disabled key → `422`. |
-| `message` | yes | The user's latest turn. |
-| `history` | no (default `[]`) | Prior turns, `role` restricted to `user`/`assistant`. |
+| `message` | yes | The user's latest turn. At most 20,000 characters, see [Size limits](#size-limits). |
+| `history` | no (default `[]`) | Prior turns, `role` restricted to `user`/`assistant`. At most 500 turns and 400,000 characters in total. |
 | `stream` | no (default `true`) | See below. |
 | `scope` | no (default none) | What the end user may see: `{"machines": [serial, ...]}`. See [Request scope](#request-scope). A missing `machines`, one that is not a list of strings, or one longer than 10,000 serials → `422`. |
+
+### Size limits
+
+All the text of a request goes to the LLM, so its size is limited
+(`api/schemas.py`):
+
+| What | Limit | Over it |
+| ---- | ----- | ------- |
+| `message` | 20,000 characters (`MAX_MESSAGE_CHARS`) | `422` |
+| `history` | 500 turns (`MAX_HISTORY_MESSAGES`), 400,000 characters in total (`MAX_HISTORY_CHARS`) | `422` |
+| The whole body | 4 MiB (`MAX_BODY_BYTES`) | `413`, before the token is checked |
+
+The `422` names the field in `detail[].loc`. Nothing is cut short: a client
+that keeps long conversations should drop the oldest turns itself, or ask the
+user to start a new conversation, as the Gradio frontend does.
+
+There is no limit on how many requests a caller may send. Where that matters,
+set one in the proxy in front of the API.
 
 ### Request scope
 

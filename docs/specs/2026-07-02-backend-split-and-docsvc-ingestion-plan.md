@@ -121,6 +121,7 @@ Root scripts `ingest_sample_cdo.py` / `ingest_sample_manuals.py` remain at the r
 
 - `domain`: required, one of the registered domain keys; unknown → `422`.
 - `history`: optional (default `[]`); roles restricted to `user`/`assistant`.
+- Size limits were added later: an oversized `message` or `history` → `422`, an oversized body → `413` (`docs/procedures/api-reference.md`, "Size limits").
 - `stream`: default `true`. With `stream=false` the endpoint returns a single JSON `ChatResponse` (same fields as the `done` event) — useful for tests and the future .NET proxy's first iteration.
 
 SSE stream (`text/event-stream`, via `sse-starlette`), event types:

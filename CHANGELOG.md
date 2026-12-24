@@ -30,6 +30,10 @@ indexed get their current access data. `--dry-run` lists what would change.
 - Fixed: a SQL query of the `sample_cdo` domain stops after 3 seconds, and its
   values and result are limited in size. An endless one used to hold a worker
   thread for good
+- Changed: a `POST /chat/message` is limited in size: `message` to 20,000
+  characters, `history` to 500 turns and 400,000 characters (`422`), the whole
+  body to 4 MiB (`413`). The Gradio frontend tells the user to shorten the
+  question or start a new conversation. See `docs/procedures/api-reference.md`
 
 ## 2.4.0 — 2026-12-21
 

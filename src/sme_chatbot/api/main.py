@@ -21,7 +21,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from sme_chatbot import config
 from sme_chatbot.api.auth import get_identity
-from sme_chatbot.api.schemas import ChatRequest, ChatResponse, ChatScope
+from sme_chatbot.api.schemas import MAX_BODY_BYTES, ChatRequest, ChatResponse, ChatScope
 from sme_chatbot.api.schemas import Citation as CitationSchema
 from sme_chatbot.api.streaming import error_sse, event_to_sse
 from sme_chatbot.core.chat import stream_chat
@@ -146,6 +146,8 @@ def create_app() -> FastAPI:
         title="SME Chatbot API",
         version=config.APP_VERSION,
         lifespan=_lifespan,
+        # A larger body gets a 413 without being read to the end.
+        max_body_size=MAX_BODY_BYTES,
         # FastAPI's own OpenTelemetry instrumentation turns on by itself once a global meter
         # or logger provider is installed (OTEL_*_ENABLED). Its HTTP metrics label
         # server.address from the client's Host header (unbounded), and its logs export
