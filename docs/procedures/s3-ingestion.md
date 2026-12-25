@@ -146,7 +146,8 @@ docker compose run --rm chatbot-ingest sme-ingest-s3 --dry-run
 ```
 
 **Stop the backend first** when writing a store it has open, as with
-`sme-ingest-docsvc` (see [Kubernetes](kubernetes-deployment.md#ingesting-documents)).
+`sme-ingest-docsvc` (see [Docker](docker-deployment.md#running-ingestion-no-source-checkout-needed)
+and [Kubernetes](kubernetes-deployment.md#ingesting-documents)).
 
 For each object:
 

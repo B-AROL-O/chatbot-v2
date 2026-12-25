@@ -52,6 +52,19 @@ uv run sme-ingest-docsvc --limit 5             # populate data/chroma_docsvc_db
 uv run sme-ingest-docsvc                       # full run, no limit
 ```
 
+In Docker Compose, use the `chatbot-ingest` service with the same arguments, here
+and in the rest of this guide (see
+[Docker deployment](docker-deployment.md#running-ingestion-no-source-checkout-needed)).
+On Kubernetes, run [a Job](kubernetes-deployment.md#ingesting-documents).
+
+```bash
+docker compose run --rm chatbot-ingest sme-ingest-docsvc --limit 5
+```
+
+**Stop the backend first** when writing a store it has open, and start it again
+afterwards. Until it restarts, one left running finds the new documents at best by
+keyword.
+
 For each document: remove its chunks if it is marked `deleted`, skip
 unsupported extensions, bring its metadata up to date if it is already
 indexed, and skip the rest if this version is (probed via the first chunk's
