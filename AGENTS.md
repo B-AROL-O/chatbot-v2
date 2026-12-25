@@ -63,17 +63,19 @@ Offline — building the data stores
   data/input/manuals/
       → ingest_sample_manuals.py  (legacy)      → data/chroma_manuals_db  (collection manuals)
   DocumentService REST API  (Entra ID token via MSAL, presigned downloads)
-      → sme-ingest-docsvc (ingestion/ + clients/docsvc.py)
+      → sme-ingest-docsvc (ingestion/ + clients/docsvc.py)   [image chatbotv2-ingest]
                                                 → data/chroma_docsvc_db   (collection docsvc)
       → sme-ingest-docsvc --build-lexical-index → data/chroma_docsvc_db/lexical_fts.sqlite3 (FTS5)
   S3-compatible bucket (Cubbit DS3, MinIO, AWS S3; read-only key)
-      → sme-ingest-s3 (ingestion/ingest_s3.py + clients/s3.py)
+      → sme-ingest-s3 (ingestion/ingest_s3.py + clients/s3.py)   [image chatbotv2-ingest]
                                                 → data/chroma_docsvc_db   (same collection, source=S3)
 
 Runtime — answering a chat message
   frontends/gradio_app.py / sme-chatbot-eval   (HTTP/SSE clients only; same contract
                                                 the future .NET portal proxy will consume)
-      → api/main.py  GET /health (open) · GET /config · POST /chat/message (SSE)
+                                               [Gradio: image chatbotv2-gradio]
+      → api/main.py  [backend: image chatbotv2]
+                     GET /health (open) · GET /config · POST /chat/message (SSE)
           → api/auth.py  AUTH_MODE=dev | jwt (Entra ID JWKS; fails closed;
                          JWT_REQUIRED_ROLE) → RequestIdentity
               narrowed by the request's scope.machines (REQUIRE_SCOPE)

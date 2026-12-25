@@ -28,11 +28,11 @@ runtime reads. Dashed edges are optional or mode-dependent.
 ```mermaid
 flowchart TD
     subgraph Clients
-        Gradio["frontends/gradio_app.py<br/>Gradio UI (:7860)"]
+        Gradio["frontends/gradio_app.py<br/>Gradio UI (:7860)<br/>image chatbotv2-gradio"]
         EvalCli["sme-chatbot-eval<br/>(eval runner)"]
     end
 
-    subgraph Backend["src/sme_chatbot — FastAPI backend (:8000)"]
+    subgraph Backend["src/sme_chatbot — FastAPI backend (:8000), image chatbotv2"]
         API["api/main.py<br/>GET /health · GET /config<br/>POST /chat/message (SSE)"]
         Auth["api/auth.py<br/>AUTH_MODE = dev | jwt (fails closed)<br/>JWT_REQUIRED_ROLE<br/>→ RequestIdentity"]
         Scope["scope.machines → permitted serials<br/>(REQUIRE_SCOPE)"]
@@ -139,8 +139,10 @@ flowchart LR
     ETL["db/init_db.py + db/etl.py"]
     IngCdo["ingest_sample_cdo.py<br/>(legacy, local dir)"]
     IngManuals["ingest_sample_manuals.py<br/>(legacy, local dir)"]
-    IngDocsvc["sme-ingest-docsvc<br/>ingestion/ingest_docsvc.py<br/>+ clients/docsvc.py"]
-    IngS3["sme-ingest-s3<br/>ingestion/ingest_s3.py<br/>+ clients/s3.py"]
+    subgraph Ingest["image chatbotv2-ingest"]
+        IngDocsvc["sme-ingest-docsvc<br/>ingestion/ingest_docsvc.py<br/>+ clients/docsvc.py"]
+        IngS3["sme-ingest-s3<br/>ingestion/ingest_s3.py<br/>+ clients/s3.py"]
+    end
 
     CdoDb[("data/cdo.db")]
     CdoChroma[("data/chroma_cdo_db/")]

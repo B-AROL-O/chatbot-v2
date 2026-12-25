@@ -156,9 +156,9 @@ while the package is private, which hides the problem. If the pull says
 `unauthorized`, the package is not public yet — see
 [Making the package public](#making-the-package-public). Expect this on the
 **first release** to a package (and in a fork): GHCR creates the package
-private, whatever the repository's visibility. So it will happen to
-`chatbotv2-gradio` and `chatbotv2-ingest` the first time they are published.
-Visibility is set once per package; later releases keep it.
+private, whatever the repository's visibility. Visibility is set once per
+package; later releases keep it. The three packages of this repository are
+already public.
 
 ### The highlights in the release notes
 
@@ -260,8 +260,9 @@ kind with those images, so the PR also checks the release runs on Kubernetes.
 ## Pulling the image
 
 The registry is **GHCR** (`ghcr.io`, GitHub's own container registry). The
-`chatbotv2` package is public, so it pulls anonymously, with no login and no token.
-The other two work the same way once their packages are public:
+three packages are public, so they pull anonymously, with no login and no token.
+The commands below are for the backend, `chatbotv2`; for the others, use
+`chatbotv2-gradio` or `chatbotv2-ingest`:
 
 ```bash
 docker pull ghcr.io/b-arol-o/chatbotv2:0.3.0

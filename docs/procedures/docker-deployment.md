@@ -121,11 +121,14 @@ Skip this step to run the released images: `docker compose pull`.
 
 The `Dockerfile` has one target per role:
 
-| Target | Runs | Size |
-| --- | --- | --- |
-| `backend` (the default) | `sme-chatbot-api` | 1.6 GB |
-| `gradio` | `frontends/gradio_app.py` | 0.6 GB |
-| `ingest` | `sme-ingest-docsvc`, `sme-ingest-s3` | 1.9 GB |
+| Target | Runs | Size | Memory |
+| --- | --- | --- | --- |
+| `backend` (the default) | `sme-chatbot-api` | 1.6 GB | 0.6 GB after a search |
+| `gradio` | `frontends/gradio_app.py` | 0.6 GB | 0.2 GB |
+| `ingest` | `sme-ingest-docsvc`, `sme-ingest-s3` | 1.9 GB | 0.9 GB at its peak, on a 20-page PDF |
+
+Size is what `docker images` shows. Memory was measured with a store of 10,000
+chunks and without a reranker: a larger store needs more, and so do larger PDFs.
 
 `backend` and `ingest` share the layers with the embedding model. Each image
 runs as uid 1000 and has no pip and no setuid programs.
@@ -359,14 +362,24 @@ below. The backend's image can't ingest.
 
 `chatbot-ingest` uses the same `./data` and `.env` as the backend. It is in the
 `ingest` profile, so `docker compose up` does not start it and `docker compose pull`
-does not download it; `docker compose run` does both when needed:
+does not download it; `docker compose run` does both when needed.
+
+**Stop the backend first** if it is running: Chroma's on-disk store must not be
+written by one process while another has it open. A backend left running keeps
+searching the vectors it has loaded: until it restarts, it finds the new documents
+at best by keyword. The chatbot can't answer while the backend is stopped, so plan
+a long run for a quiet time.
 
 ```bash
+docker compose stop chatbot-api
+
 # one-off container: runs ingestion, then exits
 docker compose run --rm chatbot-ingest sme-ingest-docsvc --limit 5
 
 # rebuild the lexical (FTS5) index afterwards, same way
 docker compose run --rm chatbot-ingest sme-ingest-docsvc --build-lexical-index
+
+docker compose up -d
 ```
 
 `run` uses the image already on the host. With `CHATBOT_VERSION` unset (`latest`),
@@ -393,8 +406,8 @@ Only the `DOCSVC_*` vars (`DOCSVC_TENANT_ID`, `DOCSVC_READ_CLIENT_ID`,
 LLM client. Drop `--limit 5` for a full sync; add `--category`/`--source`/
 `--tag` to filter, or `--dry-run` to preview without downloading/embedding.
 The resulting `docsvc` Chroma collection lands under
-`data/chroma_docsvc_db/` on the host and is picked up by `chatbot-api`
-lazily, on its next request — no restart needed.
+`data/chroma_docsvc_db/` on the host, where `chatbot-api` opens it on its first
+search.
 
 ---
 
@@ -543,8 +556,11 @@ every role, so `docker-compose.yml` changes with the release.
 2. In `.env`, replace `CHATBOT_IMAGE=ghcr.io/b-arol-o/chatbotv2:<version>` with
    `CHATBOT_VERSION=<version>`. `CHATBOT_IMAGE` now sets the backend's image only:
    left in place, it would keep the old backend next to a new frontend.
-3. Run ingestion with `chatbot-ingest` instead of `chatbot-api`, also in cron jobs
-   and scripts.
+3. Get the new images and start them, with the two commands above.
+4. Run ingestion with `chatbot-ingest` instead of `chatbot-api`, also in cron jobs
+   and scripts. The backend's image stops with `No module named 'pymupdf4llm'`.
+
+The data stays as it is: nothing needs reindexing.
 
 To go back, restore the old `docker-compose.yml` (from the tag
 `chatbotv2/v<version>`) and `CHATBOT_IMAGE`.
@@ -585,11 +601,11 @@ profile, so `docker compose up` on a dev box does not start it.
 | `brand` | `LOKI_BRAND` | default `acme`. Lets streams be split by brand |
 | `env` | `ALLOY_ENV` | exactly `dev`, `staging` or `prod`. Any other value drops out of retention and dashboards |
 | `hostname` | `HOSTNAME_LABEL` | e.g. `deploy-host` |
-| `compose_service` | `chatbot-api`, `chatbot-gradio`, `alloy` | the compose service name |
+| `compose_service` | `chatbot-api`, `chatbot-gradio`, `chatbot-ingest`, `alloy` | the compose service name |
 | `container` | the container name | Docker |
 
 Only containers labelled `com.sme-chatbot.telemetry.job=chatbot` are shipped, so
-other workloads on the same host never land under this `job`. All three
+other workloads on the same host never land under this `job`. All the
 services in `docker-compose.yml` carry the label.
 
 The same Alloy also receives the backend's OTLP metrics and logs when those

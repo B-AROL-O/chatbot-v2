@@ -5,7 +5,28 @@ Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 
 ## Unreleased
 
-When you upgrade:
+There is now one image per role instead of one for everything. The data stays as
+it is: nothing needs reindexing.
+
+When you upgrade with Docker Compose:
+
+1. Copy the new `docker-compose.yml` to every host.
+2. If `.env` sets `CHATBOT_IMAGE=ghcr.io/b-arol-o/chatbotv2:<version>`, replace that
+   line with `CHATBOT_VERSION=<new version>`. `CHATBOT_IMAGE` now sets the backend's
+   image only.
+3. Run `docker compose pull`, then `docker compose up -d`.
+4. In your cron jobs and scripts, run ingestion with `chatbot-ingest` instead of
+   `chatbot-api`: `docker compose run --rm chatbot-ingest sme-ingest-docsvc`. On the
+   backend's image it stops with `No module named 'pymupdf4llm'`.
+
+With the Helm chart: change an `image.tag` pinned to 2.6.0 or older. If you set
+`image.repository`, set `gradio.image.repository` and `ingestion.image.repository` too.
+
+If you run the images yourself, with `docker run` or another tool: use
+`chatbotv2-gradio` for the Gradio frontend and `chatbotv2-ingest` for ingestion.
+`chatbotv2` has only the backend.
+
+In every case:
 
 - If you set `RERANKER_MODEL`, point it at a model in ONNX format. For
   `BAAI/bge-reranker-v2-m3`, use `onnx-community/bge-reranker-v2-m3-ONNX` and
@@ -13,20 +34,13 @@ When you upgrade:
   warning
 - If you run without Docker, run `uv run sme-fetch-model` once. The backend and
   the ingestors no longer download the embedding model on first use
-- With Docker Compose, copy the new `docker-compose.yml` to every host, and in
-  `.env` replace `CHATBOT_IMAGE=ghcr.io/b-arol-o/chatbotv2:<version>` with
-  `CHATBOT_VERSION=<version>`. `CHATBOT_IMAGE` now sets the backend's image only
-- Run ingestion with `docker compose run --rm chatbot-ingest sme-ingest-docsvc`:
-  the backend's image can't ingest any more
-- With the Helm chart, change an `image.tag` pinned to 2.6.0 or older. If you set
-  `image.repository`, set `gradio.image.repository` and
-  `ingestion.image.repository` too
 
 Changes:
 
 - Changed: the embedding model and the reranker run on ONNX Runtime, and PyTorch
   is gone. The vectors are the same, so nothing needs reindexing. The backend loads
-  the embedding model once instead of once per domain (#81)
+  the embedding model once instead of once per domain. After a search it uses about
+  570 MB of memory instead of 1,330 MB, on a small test store (#81)
 - The Docker image no longer contains the test packages (`pytest`, `respx`, ...)
   nor the Kubernetes client that `chromadb` asks for, which local stores don't
   use
@@ -43,6 +57,9 @@ Changes:
 - Helm chart 0.6.0: the same split. `gradio.image` and `ingestion.image` replace
   the frontend's and the ingestor's image, and `image.tag` still sets the version of all.
   It refuses the versions up to 2.6.0, which have one image (#83)
+- Fixed in the Docker guide: stop the backend before you ingest. One that is running
+  keeps searching the vectors it has loaded: until it restarts, it finds the new
+  documents at best by keyword (#85)
 - For developers: `pyproject.toml` has one dependency group per role (`backend`,
   `ingest`, `frontend`). `uv sync` still installs everything (#80)
 
