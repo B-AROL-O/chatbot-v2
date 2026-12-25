@@ -144,6 +144,9 @@ In Docker Compose, run it in the backend's image and volume:
 docker compose run --rm chatbot-api sme-ingest-s3 --dry-run
 ```
 
+This works with the released image. If you built the images yourself, use the `ingest`
+one, see [Docker deployment](docker-deployment.md#step-3--build-the-images).
+
 **Stop the backend first** when writing a store it has open, as with
 `sme-ingest-docsvc` (see [Kubernetes](kubernetes-deployment.md#ingesting-documents)).
 

@@ -44,11 +44,15 @@ services:
 
   # ── Chatbot frontend (Gradio) ───────────────────────────────────────────
   # Thin HTTP/SSE client of chatbot-api (frontends/gradio_app.py) — no RAG
-  # logic lives here. Reuses the backend image; only the command differs.
-  # UI available at http://localhost:7860
+  # logic lives here. UI available at http://localhost:7860
   chatbot-gradio:
-    image: *chatbot-image
-    build: .
+    # The released image still serves both. The Dockerfile no longer does: to build
+    # locally, give each service an image name of its own (docs/procedures/docker-deployment.md
+    # "Step 3"), or both would run whichever was built last.
+    image: ${CHATBOT_GRADIO_IMAGE:-${CHATBOT_IMAGE:-ghcr.io/b-arol-o/chatbotv2:latest}}
+    build:
+      context: .
+      target: gradio
     # No `uv run` needed at runtime: the image's venv is already fully
     # synced and its bin/ is on PATH (see Dockerfile), so the venv's own
     # python is used directly.
@@ -76,7 +80,7 @@ services:
       - GRADIO_TITLE
       - GRADIO_USER_ID
       - LOG_LEVEL
-    # The image's HEALTHCHECK probes the backend on :8000, which this
+    # The released image's HEALTHCHECK probes the backend on :8000, which this
     # container doesn't serve: probe Gradio's own :7860 instead. GET / is
     # served by Gradio itself and answers even while the backend is down, so
     # this reports the frontend's health, not the backend's. Not GET /config:
