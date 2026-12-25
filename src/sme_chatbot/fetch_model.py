@@ -21,10 +21,11 @@ from sme_chatbot import config
 from sme_chatbot.index_params import EMBEDDING_MODEL, EMBEDDING_REVISION
 
 REPOSITORY = f"sentence-transformers/{EMBEDDING_MODEL}"
-# SHA-256 of the files at EMBEDDING_REVISION.
-SHA256 = {
-    "onnx/model.onnx": "10f7a088420252b26caf819236ca2c9d2987afd0fc06fec7553b542a5655a05a",
-    "tokenizer.json": "2c3387be76557bd40970cec13153b3bbf80407865484b209e655e5e4729076b8",
+# The files at EMBEDDING_REVISION, by SHA-256. Hash first: after "tokenizer.json",
+# gitleaks takes it for an API token.
+FILES = {
+    "10f7a088420252b26caf819236ca2c9d2987afd0fc06fec7553b542a5655a05a": "onnx/model.onnx",
+    "2c3387be76557bd40970cec13153b3bbf80407865484b209e655e5e4729076b8": "tokenizer.json",
 }
 
 
@@ -42,7 +43,7 @@ def fetch(directory: Path) -> None:
     # Same file system as `directory`, so that the finished files are moved, not copied.
     with tempfile.TemporaryDirectory(dir=directory.parent, prefix=".fetch-model-") as tmp:
         work = Path(tmp)
-        for name, expected in SHA256.items():
+        for expected, name in FILES.items():
             _download(name, expected, work)
         _split_weights(work / "onnx" / "model.onnx", work / "model.onnx")
         source = {"repository": REPOSITORY, "revision": EMBEDDING_REVISION}

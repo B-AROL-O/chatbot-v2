@@ -32,7 +32,7 @@ def downloads(monkeypatch):
 
     monkeypatch.setattr("huggingface_hub.hf_hub_download", _download)
     monkeypatch.setattr(fetch_model, "_split_weights", _split)
-    monkeypatch.setattr(fetch_model, "SHA256", {n: hashlib.sha256(c).hexdigest() for n, c in _CONTENT.items()})
+    monkeypatch.setattr(fetch_model, "FILES", {hashlib.sha256(c).hexdigest(): n for n, c in _CONTENT.items()})
     return asked
 
 
@@ -63,7 +63,7 @@ def test_another_version_is_replaced(downloads, tmp_path):
 
 
 def test_a_file_with_another_checksum_is_refused(downloads, tmp_path, monkeypatch, capsys):
-    monkeypatch.setitem(fetch_model.SHA256, "onnx/model.onnx", "0" * 64)
+    monkeypatch.setattr(fetch_model, "FILES", {"0" * 64: "onnx/model.onnx"})
     directory = tmp_path / "embedding"
     assert fetch_model.main(["--directory", str(directory)]) == 1
     assert "SHA-256" in capsys.readouterr().err
