@@ -54,10 +54,13 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- .Values.existingSecret | default (printf "%s-secrets" (include "chatbotv2.fullname" .)) }}
 {{- end }}
 
+{{/* gradio.auth is read as `(.Values.gradio.auth | default dict)` in every template: values kept from
+     a chart older than 0.5.0 by `helm upgrade --reuse-values` don't have it. */}}
+
 {{/* Name of the Secret holding the frontend's login password: the operator's, or the chart's.
      Only the Gradio container reads it, never the backend. */}}
 {{- define "chatbotv2.gradioAuthSecretName" -}}
-{{- .Values.gradio.auth.existingSecret | default (printf "%s-gradio-auth" (include "chatbotv2.fullname" .)) }}
+{{- (.Values.gradio.auth | default dict).existingSecret | default (printf "%s-gradio-auth" (include "chatbotv2.fullname" .)) }}
 {{- end }}
 
 {{/* True when there is a Secret to mount at all. */}}
@@ -124,6 +127,17 @@ Included once, from the ConfigMap template.
 {{- end }}
 {{- if and (not .username) (or .password .existingSecret) }}
 {{- fail "gradio.auth.password / gradio.auth.existingSecret need gradio.auth.username" }}
+{{- end }}
+{{- if and .username $.Values.gradio.enabled }}
+{{- if gt (int $.Values.gradio.replicaCount) 1 }}
+{{- fail "gradio.auth needs gradio.replicaCount: 1: each replica keeps its logins in its own memory, so one does not recognize a login made on another" }}
+{{- end }}
+{{- /* The version a tag starts with, without a suffix such as -rc1. Other tags (latest, a commit) can't be judged. */}}
+{{- $tag := include "chatbotv2.imageTag" $ }}
+{{- $version := regexFind "^v?[0-9]+\\.[0-9]+(\\.[0-9]+)?" $tag }}
+{{- if and $version (semverCompare "<=2.5.0" $version) }}
+{{- fail (printf "gradio.auth needs an image newer than 2.5.0, not %s: older ones ignore the login and serve the page to anyone. Set image.tag" $tag) }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- if and .Values.documentsDomain.systemPrompt (hasKey .Values.config "DOCUMENTS_SYSTEM_PROMPT_FILE") }}

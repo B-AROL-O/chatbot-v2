@@ -241,7 +241,10 @@ so whoever reaches it can query every document. `gradio.auth` adds a login
 page, but it is a basic gate, not a login per user: one username and password
 shared by everyone, with no lockout after failed tries, and every user reaches
 the backend as the same `gradio.userId`. With it, use a long random password
-and TLS on the ingress. For real per-user access, keep the host internal, or
+and TLS on the ingress. The chart refuses it with an image tagged 2.5.0 or
+older, which ignores the login (a tag that is not a version, such as `latest`,
+can't be checked), and with `gradio.replicaCount` above 1, since each replica
+only knows the logins it took itself. For real per-user access, keep the host internal, or
 put authentication in front of it at the ingress: for example
 [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/), or the
 ingress-nginx `nginx.ingress.kubernetes.io/auth-url` and `auth-signin`

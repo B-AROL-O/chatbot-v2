@@ -14,9 +14,9 @@ spec:
       app.kubernetes.io/component: gradio
   template:
     metadata:
-      {{- if or .Values.gradio.podAnnotations .Values.gradio.auth.password }}
+      {{- if or .Values.gradio.podAnnotations (.Values.gradio.auth | default dict).password }}
       annotations:
-        {{- if .Values.gradio.auth.password }}
+        {{- if (.Values.gradio.auth | default dict).password }}
         checksum/gradio-auth: {{ include (print $.Template.BasePath "/gradio-auth-secret.yaml") . | sha256sum }}
         {{- end }}
         {{- with .Values.gradio.podAnnotations }}

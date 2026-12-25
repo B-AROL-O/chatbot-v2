@@ -123,6 +123,8 @@ api:
 
 gradio:
   enabled: true
+  # Must stay 1 with `auth` below: a login is known only to the replica that
+  # took it.
   replicaCount: 1
   # Page heading (GRADIO_TITLE). Empty = "SME Chatbot".
   title: ""
@@ -134,6 +136,7 @@ gradio:
   # TLS at the ingress. Either the chart creates a Secret from `password`, or
   # `existingSecret` names one you manage, holding the key
   # GRADIO_AUTH_PASSWORD. Only the frontend reads it, never the backend.
+  # Needs an image newer than 2.5.0 (image.tag): older ones ignore the login.
   auth:
     username: ""
     password: ""

@@ -68,6 +68,13 @@ expect_error "login password without a username" "need gradio.auth.username" \
   -f "$MIN" --set gradio.auth.password=p
 expect_error "login password twice" "gradio.auth.password or gradio.auth.existingSecret, not both" \
   -f "$MIN" --set gradio.auth.username=u --set gradio.auth.password=p --set gradio.auth.existingSecret=s
+LOGIN=(--set gradio.auth.username=u --set gradio.auth.password=p)
+expect_error "login with 2 frontend replicas" "gradio.auth needs gradio.replicaCount: 1" \
+  -f "$MIN" "${LOGIN[@]}" --set image.tag=2.6.0 --set gradio.replicaCount=2
+for tag in 2.5.0 v2.4.0 2.5 2.5.0-rc1; do
+  expect_error "login with image $tag, which ignores it" "gradio.auth needs an image newer than 2.5.0" \
+    -f "$MIN" "${LOGIN[@]}" --set-string image.tag="$tag"
+done
 expect_error "prompt twice" "documentsDomain.systemPrompt or config.DOCUMENTS_SYSTEM_PROMPT_FILE" \
   -f "$MIN" --set documentsDomain.systemPrompt=p --set config.DOCUMENTS_SYSTEM_PROMPT_FILE=/p
 expect_error "2 replicas on ReadWriteOnce" "needs persistence.accessModes to include ReadWriteMany" \
@@ -164,10 +171,10 @@ expect_no_match "probes skip /config, which answers 401 with a login" "path: /co
 expect_match "probes check /" "path: /$" "$health"
 expect_no_match "helm test skips /config" '"/config"' \
   "$(helm template t "$CHART" -f "$MIN" --show-only templates/tests/test-health.yaml)"
-out="$(render -f "$MIN" --set gradio.auth.username=u --set gradio.auth.password=pw-test)"
-gradio="$(helm template t "$CHART" -f "$MIN" --set gradio.auth.username=u --set gradio.auth.password=pw-test \
+out="$(render -f "$MIN" --set image.tag=2.6.0 --set gradio.auth.username=u --set gradio.auth.password=pw-test)"
+gradio="$(helm template t "$CHART" -f "$MIN" --set image.tag=2.6.0 --set gradio.auth.username=u --set gradio.auth.password=pw-test \
   --show-only templates/gradio-deployment.yaml)"
-api="$(helm template t "$CHART" -f "$MIN" --set gradio.auth.username=u --set gradio.auth.password=pw-test \
+api="$(helm template t "$CHART" -f "$MIN" --set image.tag=2.6.0 --set gradio.auth.username=u --set gradio.auth.password=pw-test \
   --show-only templates/api-deployment.yaml)"
 expect_match "password in the frontend's own Secret" "name: t-chatbotv2-gradio-auth" "$out"
 expect_match "frontend reads the password from the Secret" \
@@ -176,13 +183,22 @@ expect_match "frontend reads the password from the Secret" \
 expect_no_match "password never a plain env value" "pw-test" "$gradio"
 expect_match "frontend restarts when the password changes" "checksum/gradio-auth:" "$gradio"
 expect_no_match "backend never gets the frontend's password" "gradio-auth|GRADIO_AUTH" "$api"
-out="$(render -f "$MIN" --set gradio.auth.username=u --set gradio.auth.existingSecret=my-login)"
+out="$(render -f "$MIN" --set image.tag=2.6.0 --set gradio.auth.username=u --set gradio.auth.existingSecret=my-login)"
 expect_no_match "no chart Secret with existingSecret" "^kind: Secret$" "$out"
 expect_match "frontend reads the named Secret" "name: my-login" "$out"
-notes="$(helm install t "$CHART" --dry-run=client -f "$FULL" --set gradio.auth.username=u \
+notes="$(helm install t "$CHART" --dry-run=client -f "$FULL" --set image.tag=2.6.0 --set gradio.auth.username=u \
   --set gradio.auth.password=p 2>&1)"
 expect_no_match "no 'no login' warning with a login" "has no login" "$notes"
 expect_match "notes say the login is a shared gate" "shared by" "$notes"
+
+for tag in 2.5.1 2.6.0-rc1 latest; do
+  expect_match "login accepted with image $tag" "name: GRADIO_AUTH_USERNAME" \
+    "$(render -f "$MIN" "${LOGIN[@]}" --set-string image.tag="$tag")"
+done
+# What `helm upgrade --reuse-values` leaves from a chart older than 0.5.0.
+out="$(helm install t "$CHART" --dry-run=client -f "$FULL" --set gradio.auth=null 2>&1)" || true
+expect_match "renders without gradio.auth in the values" "name: t-chatbotv2-gradio$" "$out"
+expect_match "and warns that there is no login" "has no login" "$out"
 
 echo "== persistence disabled"
 out="$(render -f "$MIN" --set persistence.enabled=false)"

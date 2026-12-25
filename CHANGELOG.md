@@ -12,7 +12,9 @@ When you upgrade:
 
 1. To use the Gradio login, deploy the new image first. An older image, 2.5.0
    included, ignores the login settings and serves the page to anyone, also
-   with Helm chart 0.5.0 or the new `docker-compose.yml`.
+   with the new `docker-compose.yml`. Helm chart 0.5.0 refuses `gradio.auth`
+   with an image tagged 2.5.0 or older, but can't check a tag that is not a
+   version, such as `latest`.
 2. With Docker Compose, copy the new `docker-compose.yml` to every host that
    keeps its own copy. The old one does not pass the login to the frontend.
 3. If you set `CHATBOT_SHARE=true`, set the login too, or the frontend does not
@@ -26,7 +28,8 @@ When you upgrade:
   login. The public `gradio.live` link was open to anyone who had it
 - Helm chart 0.5.0: `gradio.auth` sets the login. The password sits in a Secret
   of its own, which the backend never reads. The Gradio probes check `/`
-  instead of `/config`, which answers `401` once a login is set
+  instead of `/config`, which answers `401` once a login is set. With a login,
+  `gradio.replicaCount` must stay 1
 - `RERANKER_MODEL`: a cross-encoder that reorders the results of
   `search_documents`. It never adds a result, so what the user may see does not
   change. It takes seconds per search on a CPU, and the model is not in the
