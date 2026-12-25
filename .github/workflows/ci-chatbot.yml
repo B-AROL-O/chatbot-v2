@@ -18,6 +18,7 @@ on:
       - 'uv.lock'
       - 'Dockerfile'
       - '.dockerignore'
+      - 'scripts/check_image.sh'
       - 'scripts/release_notes_highlights.py'
       - 'scripts/release_notes_image.sh'
       - '.github/workflows/ci-chatbot.yml'
@@ -33,6 +34,7 @@ on:
       - 'uv.lock'
       - 'Dockerfile'
       - '.dockerignore'
+      - 'scripts/check_image.sh'
       - 'scripts/release_notes_highlights.py'
       - 'scripts/release_notes_image.sh'
       - '.github/workflows/ci-chatbot.yml'
@@ -129,7 +131,7 @@ jobs:
           # This workflow counts too: a change to the build job below should
           # be proven by running it. So does the code that computes the vectors:
           # only this job has the model to check them with.
-          if grep -qE '^(Dockerfile|\.dockerignore|pyproject\.toml|uv\.lock|\.github/workflows/ci-chatbot\.yml|src/sme_chatbot/(fetch_model|index_params|local_models)\.py|tests/fixtures/embedding/.*)$' <<<"$CHANGED"; then
+          if grep -qE '^(Dockerfile|\.dockerignore|pyproject\.toml|uv\.lock|\.github/workflows/ci-chatbot\.yml|scripts/check_image\.sh|src/sme_chatbot/(fetch_model|index_params|local_models)\.py|tests/fixtures/embedding/.*)$' <<<"$CHANGED"; then
             echo "build=true" >> "$GITHUB_OUTPUT"
           else
             echo "build=false" >> "$GITHUB_OUTPUT"
@@ -145,9 +147,9 @@ jobs:
 
       - name: Build the three images for ${{ matrix.platform }} (no push — smoke only)
         if: steps.gate.outputs.build == 'true'
-        # Never pushed. The amd64 images are --load-ed for the offline-model
-        # check below; the arm64 ones are discarded (QEMU-emulated, and loading
-        # them would add disk pressure on a runner that is already tight).
+        # Never pushed. The amd64 images are --load-ed for the checks below; the
+        # arm64 ones are discarded (QEMU-emulated, and loading them would add
+        # disk pressure on a runner that is already tight).
         env:
           PLATFORM: ${{ matrix.platform }}
         run: |
@@ -160,16 +162,15 @@ jobs:
               -t "sme-chatbot-${TARGET}:ci" .
           done
 
-      # The model must be baked into the images that use it, not left in a builder
-      # stage, and must give the vectors the existing stores were built with.
-      # amd64 only: the arm64 images are the same Dockerfile, and are not loaded
-      # (see above).
-      - name: Embedding model in the images gives the reference vectors
+      # What must not be in each image, its size, and that it runs with the
+      # restrictions it is deployed with: see the script. amd64 only: the arm64
+      # images are the same Dockerfile, and are not loaded (see above). Every
+      # image is checked, even after one fails.
+      - name: Check the images
         if: steps.gate.outputs.build == 'true' && matrix.platform == 'linux/amd64'
         run: |
-          for TARGET in backend ingest; do
-            docker run --rm --network none \
-              -v "$PWD/tests/fixtures/embedding:/reference:ro" \
-              "sme-chatbot-${TARGET}:ci" \
-              python /reference/check_reference.py
+          FAILED=0
+          for TARGET in backend gradio ingest; do
+            scripts/check_image.sh "${TARGET}" "sme-chatbot-${TARGET}:ci" || FAILED=1
           done
+          exit "$FAILED"
