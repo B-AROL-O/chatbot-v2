@@ -88,6 +88,15 @@ jobs:
             echo "::warning::New version $NEW_V is not greater than latest released $PREV_V."
           fi
 
+      # Before anything is built: a stable version with no section of its own in
+      # CHANGELOG.md stops here, because the release notes start with it.
+      - name: Check the changelog section
+        env:
+          GH_REPO: ${{ github.repository }}
+        run: |
+          export GH_HOST="${GITHUB_SERVER_URL#https://}"
+          scripts/release_notes_highlights.py --print "${GITHUB_REF_NAME}"
+
       - name: Install uv (pinned)
         run: |
           curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | sh
@@ -189,7 +198,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      # for scripts/release_notes_image.sh
+      # for scripts/release_notes_*
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -286,6 +295,15 @@ jobs:
           fi
           # Archive fallback additionally:
           # gh release upload "$TAG" "${IMAGE_NAME}-${VERSION}.tar.gz" --clobber
+
+      # The version's CHANGELOG.md section, put before the notes: see the script.
+      - name: Add the highlights to the release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          export GH_HOST="${GITHUB_SERVER_URL#https://}"
+          scripts/release_notes_highlights.py "${GITHUB_REF_NAME}"
 
       # Pull command and digest, appended to the notes: see the script.
       - name: Add the image to the release notes
