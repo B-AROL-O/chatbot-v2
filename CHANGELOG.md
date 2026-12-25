@@ -22,6 +22,10 @@ Changes:
 - The Docker image no longer contains the test packages (`pytest`, `respx`, ...)
   nor the Kubernetes client that `chromadb` asks for, which local stores don't
   use
+- Changed: the `Dockerfile` builds one image per role: `backend` (the default),
+  `gradio` and `ingest`. None has pip or setuid programs, the application can't change
+  its own code, and all run with a read-only file system. To build with Docker
+  Compose, set `CHATBOT_IMAGE` and `CHATBOT_GRADIO_IMAGE` to two different names (#82)
 - For developers: `pyproject.toml` has one dependency group per role (`backend`,
   `ingest`, `frontend`). `uv sync` still installs everything (#80)
 

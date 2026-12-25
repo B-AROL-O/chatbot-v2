@@ -17,6 +17,7 @@ on:
       - 'pyproject.toml'
       - 'uv.lock'
       - 'Dockerfile'
+      - '.dockerignore'
       - 'scripts/release_notes_highlights.py'
       - 'scripts/release_notes_image.sh'
       - '.github/workflows/ci-chatbot.yml'
@@ -31,6 +32,7 @@ on:
       - 'pyproject.toml'
       - 'uv.lock'
       - 'Dockerfile'
+      - '.dockerignore'
       - 'scripts/release_notes_highlights.py'
       - 'scripts/release_notes_image.sh'
       - '.github/workflows/ci-chatbot.yml'
@@ -127,7 +129,7 @@ jobs:
           # This workflow counts too: a change to the build job below should
           # be proven by running it. So does the code that computes the vectors:
           # only this job has the model to check them with.
-          if grep -qE '^(Dockerfile|pyproject\.toml|uv\.lock|\.github/workflows/ci-chatbot\.yml|src/sme_chatbot/(fetch_model|index_params|local_models)\.py|tests/fixtures/embedding/.*)$' <<<"$CHANGED"; then
+          if grep -qE '^(Dockerfile|\.dockerignore|pyproject\.toml|uv\.lock|\.github/workflows/ci-chatbot\.yml|src/sme_chatbot/(fetch_model|index_params|local_models)\.py|tests/fixtures/embedding/.*)$' <<<"$CHANGED"; then
             echo "build=true" >> "$GITHUB_OUTPUT"
           else
             echo "build=false" >> "$GITHUB_OUTPUT"
@@ -141,28 +143,33 @@ jobs:
         if: steps.gate.outputs.build == 'true'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Build image for ${{ matrix.platform }} (no push — smoke only)
+      - name: Build the three images for ${{ matrix.platform }} (no push — smoke only)
         if: steps.gate.outputs.build == 'true'
-        # Never pushed. The amd64 image is --load-ed for the offline-model
-        # check below; the arm64 one is discarded (QEMU-emulated, and loading
-        # it would add disk pressure on a runner that is already tight).
+        # Never pushed. The amd64 images are --load-ed for the offline-model
+        # check below; the arm64 ones are discarded (QEMU-emulated, and loading
+        # them would add disk pressure on a runner that is already tight).
         env:
           PLATFORM: ${{ matrix.platform }}
         run: |
           LOAD=()
           if [ "$PLATFORM" = "linux/amd64" ]; then LOAD=(--load); fi
-          docker buildx build "${LOAD[@]}" \
-            --platform "${PLATFORM}" \
-            -t "sme-chatbot:ci-${{ github.event.pull_request.number || github.sha }}" .
+          for TARGET in backend gradio ingest; do
+            docker buildx build "${LOAD[@]}" \
+              --platform "${PLATFORM}" \
+              --target "${TARGET}" \
+              -t "sme-chatbot-${TARGET}:ci" .
+          done
 
-      # The model must be baked into the runtime image, not left in the builder
+      # The model must be baked into the images that use it, not left in a builder
       # stage, and must give the vectors the existing stores were built with.
-      # amd64 only: the arm64 image is the same Dockerfile, and is not loaded
+      # amd64 only: the arm64 images are the same Dockerfile, and are not loaded
       # (see above).
-      - name: Embedding model in the image gives the reference vectors
+      - name: Embedding model in the images gives the reference vectors
         if: steps.gate.outputs.build == 'true' && matrix.platform == 'linux/amd64'
         run: |
-          docker run --rm --network none \
-            -v "$PWD/tests/fixtures/embedding:/reference:ro" \
-            "sme-chatbot:ci-${{ github.event.pull_request.number || github.sha }}" \
-            python /reference/check_reference.py
+          for TARGET in backend ingest; do
+            docker run --rm --network none \
+              -v "$PWD/tests/fixtures/embedding:/reference:ro" \
+              "sme-chatbot-${TARGET}:ci" \
+              python /reference/check_reference.py
+          done

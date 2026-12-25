@@ -3,11 +3,13 @@
 How to run the sme-chatbot stack as Docker containers using the
 `docker-compose.yml` at the project root.
 
-Both services share a single image built from the root `Dockerfile`
-(multi-stage, `uv`-based, CPU-only). `chatbot-api` runs the FastAPI backend
-(`sme-chatbot-api`); `chatbot-gradio` reuses the same image but overrides the
-command to run the thin Gradio HTTP/SSE client instead
-(`frontends/gradio_app.py`).
+`chatbot-api` runs the FastAPI backend (`sme-chatbot-api`); `chatbot-gradio`
+runs the thin Gradio HTTP/SSE client (`frontends/gradio_app.py`). Both use the
+released image, which up to 2.6.0 contains every role.
+
+The root `Dockerfile` (multi-stage, `uv`-based, CPU-only) now builds one image
+per role instead: see [Step 3](#step-3--build-the-images). Releases, Compose and
+the Helm chart move to them in issues #83 and #84.
 
 ---
 
@@ -108,10 +110,35 @@ paths, Gradio frontend, DocumentService ingestion, logging).
 
 ---
 
-## Step 3 — Build the image
+## Step 3 — Build the images
+
+Skip this step to run the released image: `docker compose pull`.
+
+The `Dockerfile` has one target per role:
+
+| Target | Runs | Size |
+| --- | --- | --- |
+| `backend` (the default) | `sme-chatbot-api` | 1.6 GB |
+| `gradio` | `frontends/gradio_app.py` | 0.6 GB |
+| `ingest` | `sme-ingest-docsvc`, `sme-ingest-s3` | 1.9 GB |
+
+`backend` and `ingest` share the layers with the embedding model. Each image
+runs as uid 1000 and has no pip and no setuid programs. Each also runs with a read-only
+file system and no capabilities (`--read-only --tmpfs /tmp --cap-drop ALL
+--security-opt no-new-privileges`): apart from `/tmp`, only `/app/data` has to be
+writable.
+
+To build the two services, first give each its own image name in `.env`. With one
+name for both, both would run the image that was built last:
+
+```bash
+CHATBOT_IMAGE=chatbot-backend:local
+CHATBOT_GRADIO_IMAGE=chatbot-gradio:local
+```
 
 ```bash
 docker compose build
+docker build --target ingest -t chatbot-ingest:local .   # only to run ingestion
 ```
 
 The build downloads the embedding model (`paraphrase-multilingual-MiniLM-L12-v2`,
@@ -146,12 +173,11 @@ docker compose up
 
 Add `-d` to run in the background.
 
-The image declares a `HEALTHCHECK` that polls `GET /health` on port 8000, so
+The backend's image declares a `HEALTHCHECK` that polls `GET /health` on port 8000, so
 `docker compose ps` shows `chatbot-api` as `(healthy)` once it is serving.
 `chatbot-gradio` declares `depends_on: condition: service_healthy`, so
-`docker compose up` starts it only after the backend is healthy. Nothing
-listens on :8000 in `chatbot-gradio`, so compose overrides the image's
-healthcheck for it with one that polls Gradio's own `GET /` on :7860.
+`docker compose up` starts it only after the backend is healthy. Its own
+healthcheck polls Gradio's `GET /` on :7860.
 That endpoint answers even while the backend is down, so `(healthy)` there
 means the frontend is up, not the backend.
 
@@ -319,7 +345,7 @@ docker compose down --rmi local
 ## Running ingestion from the image (no source checkout needed)
 
 `sme-ingest-docsvc` (`src/sme_chatbot/ingestion/ingest_docsvc.py`) is baked
-into the image's venv and already on `PATH` — the same image used for
+into the released image's venv and already on `PATH` — the same image used for
 `chatbot-api`/`chatbot-gradio` can run it directly, with no `uv`/Python
 checkout. This is the way to (re)populate `data/chroma_docsvc_db/` on a host
 that only has `docker-compose.yml` + `.env`, such as the remote hosts in
@@ -339,6 +365,9 @@ docker compose exec chatbot-api sme-ingest-docsvc --limit 5
 # rebuild the lexical (FTS5) index afterwards, same way
 docker compose run --rm chatbot-api sme-ingest-docsvc --build-lexical-index
 ```
+
+A backend image built from the current `Dockerfile` can't ingest: use the `ingest`
+target ([Step 3](#step-3--build-the-images)) with the `docker run` command below.
 
 With only the image itself (no compose file), wire the same volume/env-file
 by hand:
@@ -444,24 +473,22 @@ internally hosted Ollama endpoint instead of a cloud LLM:
 
 ### Step 4 — No edit needed: `docker-compose.yml` already pins a registry image
 
-The root `docker-compose.yml` sets `image: *chatbot-image` (via the
-`x-chatbot-image` anchor, default
-`ghcr.io/b-arol-o/chatbotv2:latest`) *alongside*
-`build: .` on both services. That means the file you copied over in Step 2
+The root `docker-compose.yml` sets `image:` (default
+`ghcr.io/b-arol-o/chatbotv2:latest`) *alongside* `build:` on both services. That means the file you copied over in Step 2
 already works for `docker compose pull` as-is — there's no swap to make.
 
-`build: .` stays in the file even though `deploy-host` has no Dockerfile or
+`build:` stays in the file even though `deploy-host` has no Dockerfile or
 source checked out — that's harmless. `docker compose pull` only looks at
 `image:`, and the `docker compose up -d` right after it finds the image
 already present locally, so it skips building. Just don't run
 `docker compose build` (or `up --build`) on this host — with no Dockerfile in
 `.`, that would fail. If you'd rather remove the possibility entirely, comment
-out `build: .` on both services after copying the file over.
+out `build:` on both services after copying the file over.
 
 To deploy a specific version instead of the `:latest` default, set
 `CHATBOT_IMAGE` before pulling (see
 [Upgrading or rolling back](#upgrading-or-rolling-back) below), or edit the
-default in the `x-chatbot-image:` line.
+default in the two places that name it.
 
 ### Step 5 — Pull and start
 

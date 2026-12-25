@@ -281,12 +281,13 @@ docker compose pull        # the released image, ghcr.io/b-arol-o/chatbotv2:late
 docker compose up          # chatbot-api on :8000, chatbot-gradio on :7860
 ```
 
-Both services run the same image; `chatbot-gradio` only overrides the run
-command. Set `CHATBOT_IMAGE=ghcr.io/b-arol-o/chatbotv2:<version>` to pin a
-release, or run `docker compose build` to build the multi-stage, `uv`-based,
-CPU-only `Dockerfile` from your checkout instead. See
+Both services run the released image. Set
+`CHATBOT_IMAGE=ghcr.io/b-arol-o/chatbotv2:<version>` to pin a release.
+
+The CPU-only `Dockerfile` in your checkout builds one image per role: `backend` (the
+default target), `gradio` and `ingest`. See
 [`docs/procedures/docker-deployment.md`](docs/procedures/docker-deployment.md) for the full
-walkthrough (build args, port conflicts, useful commands).
+walkthrough (building, port conflicts, useful commands).
 
 ## Kubernetes
 

@@ -1,16 +1,34 @@
-# Multi-stage, uv-based, CPU-only image for the FastAPI backend
-# (src/sme_chatbot/api) — entry point `sme-chatbot-api` on port 8000.
+# One image per role, CPU only. Each target holds the packages of its own
+# dependency group (pyproject.toml) and nothing of the other roles:
 #
-# CPU-only: the embedding model runs on ONNX Runtime (src/sme_chatbot/local_models.py).
+#   docker build .                   backend: sme-chatbot-api, port 8000
+#   docker build --target gradio .   Gradio frontend, port 7860
+#   docker build --target ingest .   sme-ingest-docsvc and sme-ingest-s3
 #
-# The legacy Gradio launchers (chatbot_core.py / chatbot_cdo.py /
-# chatbot_manuals.py) that this image used to serve are gone; the Gradio
-# frontend (frontends/gradio_app.py) is now a thin HTTP/SSE client and
-# reuses this same image, only overriding CMD (see docker-compose.yml's
-# `chatbot-gradio` service) — that is why `frontends/` is copied too even
-# though the default CMD below never runs it.
+# All three run as uid 1000 and need nothing writable but /tmp, plus /app/data
+# for the backend and the ingestor: `--read-only --cap-drop ALL` works.
 
-# ---- builder ---------------------------------------------------------------
+# ---- base: what the three images have in common ------------------------------
+FROM python:3.14-slim AS base
+
+# Nothing installs packages in a finished image: no pip, nor ensurepip, which
+# would bring it back. No setuid or setgid programs either (su, mount, passwd, ...).
+#
+# uid/gid 1000 is fixed so that the host's ./data can be chowned to match, see
+# docs/procedures/docker-deployment.md "Step 1". The user owns /app/data only: it
+# can't change the code it runs.
+RUN pip uninstall --yes --quiet --root-user-action=ignore pip \
+    && rm -r /usr/local/lib/python3.*/ensurepip \
+    && find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
+    && groupadd --gid 1000 app \
+    && useradd --uid 1000 --gid app --create-home --shell /usr/sbin/nologin app \
+    && install -d /app \
+    && install -d -o app -g app /app/data
+
+WORKDIR /app
+ENV PATH="/app/.venv/bin:${PATH}"
+
+# ---- builders: none of these stages ships ------------------------------------
 FROM python:3.14-slim AS builder
 
 # Install uv from its official distroless image, pinned (tag + digest) to the
@@ -24,27 +42,78 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=never
 
-# Install dependencies first (cached across source-only changes), then the
-# project itself in a second layer.
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
 
-COPY src/ src/
-RUN uv sync --frozen --no-dev
-
-# Download the multilingual embedding model (~480 MB), so it is baked into the
-# image. HF_TOKEN is only needed if Hugging Face asks for one, for example over
-# its rate limit. Builder-stage only - the runtime stage below copies the
-# venv/src/models, never this ARG, so it never reaches the final image.
-# --no-sync: a plain `uv run` would install the dev group into the venv.
+# The embedding model (~480 MB). Only the files that decide what is downloaded are
+# copied, so other source changes reuse this stage. HF_TOKEN is only needed if
+# Hugging Face asks for one, for example over its rate limit; it stays in this stage.
+FROM builder AS model
+RUN uv sync --frozen --no-default-groups --group retrieval --no-install-project
+COPY src/sme_chatbot/__init__.py src/sme_chatbot/config.py src/sme_chatbot/index_params.py \
+     src/sme_chatbot/fetch_model.py src/sme_chatbot/
 # hadolint ignore=DL3064
 ARG HF_TOKEN=""
-RUN HF_TOKEN="${HF_TOKEN}" uv run --no-sync sme-fetch-model --directory /app/models/embedding
+# Fixed dates, /app included, so that the same model gives the same layer in every
+# build: a host that upgrades doesn't download it again.
+RUN HF_TOKEN="${HF_TOKEN}" PYTHONPATH=src .venv/bin/python -m sme_chatbot.fetch_model \
+        --directory /out/app/models/embedding \
+    && find /out -exec touch --date=@0 {} +
 
-# ---- runtime -----------------------------------------------------------
-FROM python:3.14-slim AS runtime
+# Packages first (cached across source-only changes), then the project itself.
+FROM builder AS build-backend
+RUN uv sync --frozen --no-default-groups --group backend --no-install-project
+COPY src/ src/
+RUN uv sync --frozen --no-default-groups --group backend \
+    && .venv/bin/python -m compileall -q src
 
-# antiword: converts legacy .doc files to text (used by ingestion scripts).
+FROM builder AS build-ingest
+RUN uv sync --frozen --no-default-groups --group ingest --no-install-project
+COPY src/ src/
+RUN uv sync --frozen --no-default-groups --group ingest \
+    && .venv/bin/python -m compileall -q src
+
+# The frontend imports nothing from sme_chatbot: packages only.
+FROM builder AS build-gradio
+RUN uv sync --frozen --no-default-groups --group frontend --no-install-project
+
+# ---- gradio ------------------------------------------------------------------
+FROM base AS gradio
+
+COPY --from=build-gradio /app/.venv .venv
+COPY frontends/gradio_app.py frontends/
+
+# Every interface of the container, or a published port would not reach it.
+ENV GRADIO_SERVER_NAME=0.0.0.0 \
+    GRADIO_SERVER_PORT=7860
+
+# Numeric (= the app user) so orchestrators can verify runAsNonRoot.
+USER 1000:1000
+
+EXPOSE 7860
+
+# python, not curl: the slim base image ships no curl. GET / answers even while the
+# backend is down, and with a login set, when GET /config answers 401.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:7860/', timeout=4)"]
+
+CMD ["python", "frontends/gradio_app.py"]
+
+# ---- with-model: base of the backend and the ingestor, which share its layers --
+FROM base AS with-model
+
+# The whole tree: a copy into /app/models would record today's date for /app.
+COPY --from=model /out /
+
+# EMBEDDING_MODEL_DIR: outside /app/data, which a volume hides.
+# HF_HUB_OFFLINE: nothing is downloaded at run time. A RERANKER_MODEL has to be a
+# local directory (docs/procedures/docker-deployment.md).
+ENV EMBEDDING_MODEL_DIR=/app/models/embedding \
+    HF_HUB_OFFLINE=1
+
+# ---- ingest ------------------------------------------------------------------
+FROM with-model AS ingest
+
+# antiword: extracts the text of legacy .doc files.
 # Version pinned to python:3.14-slim's current trixie candidate - bump
 # deliberately (`apt-cache policy antiword` inside the base image) rather
 # than letting it float.
@@ -52,30 +121,18 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends antiword=0.37-17 \
     && rm -rf /var/lib/apt/lists/*
 
-# Unprivileged runtime user. uid/gid 1000 is fixed (not left to useradd) so
-# the host-side ./data bind mount can be chowned to match - see
-# docs/procedures/docker-deployment.md "Step 1".
-RUN groupadd --gid 1000 app \
-    && useradd --uid 1000 --gid app --create-home --shell /usr/sbin/nologin app \
-    && install -d -o app -g app /app
+COPY --from=build-ingest /app/.venv .venv
+COPY --from=build-ingest /app/src src
 
-WORKDIR /app
+USER 1000:1000
 
-# Copy the fully-populated virtual environment, application source and the
-# pre-downloaded embedding model from the builder stage; no uv/build tooling
-# ships in the final image.
-COPY --from=builder --chown=app:app /app/.venv /app/.venv
-COPY --from=builder --chown=app:app /app/src /app/src
-COPY --from=builder --chown=app:app /app/models /app/models
-COPY --from=builder --chown=app:app /app/pyproject.toml /app/uv.lock ./
-COPY --chown=app:app frontends/ frontends/
+CMD ["sme-ingest-docsvc"]
 
-# EMBEDDING_MODEL_DIR: outside /app/data, which a volume hides.
-# HF_HUB_OFFLINE: nothing is downloaded at run time. A RERANKER_MODEL has to be a
-# local directory (docs/procedures/docker-deployment.md).
-ENV PATH="/app/.venv/bin:${PATH}" \
-    EMBEDDING_MODEL_DIR=/app/models/embedding \
-    HF_HUB_OFFLINE=1
+# ---- backend: last, so it is what a build without --target gives ---------------
+FROM with-model AS backend
+
+COPY --from=build-backend /app/.venv .venv
+COPY --from=build-backend /app/src src
 
 # Set by the release workflow's `docker build --build-arg` (the release tag);
 # defaults to "dev" for local/manual builds. Surfaced at GET /health and in
@@ -87,15 +144,11 @@ ENV APP_VERSION="${APP_VERSION}"
 # published port nor a Kubernetes probe would reach the API.
 ENV API_HOST=0.0.0.0
 
-# Numeric (= the app user above) so orchestrators can verify runAsNonRoot.
 USER 1000:1000
 
 EXPOSE 8000
 
-# python, not curl: the slim base image ships no curl. /health is
-# unauthenticated in every AUTH_MODE (see api/main.py). The Gradio service
-# reuses this image with another CMD and nothing on :8000, so
-# docker-compose.yml disables the check there.
+# /health is unauthenticated in every AUTH_MODE (see api/main.py).
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=4)"]
 

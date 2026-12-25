@@ -66,6 +66,10 @@ at release time**; use `/health` or the OCI labels to identify a deployment.
 
 Before tagging:
 
+- **Issues #83 and #84 are merged.** Until then, don't release from `main`: the
+  workflow would publish the `backend` target alone as `chatbotv2`, and move
+  `latest` to it, while Compose and the Helm chart still run Gradio and ingestion
+  from that image.
 - The default branch (the branch releases are tagged from) is green —
   **CI Chatbot** passing on the exact commit you're releasing (it runs on
   `push` to that branch, not just on PRs; the workflow triggers on `main` and
@@ -81,7 +85,7 @@ Before tagging:
   is **no run** for that commit, it is because the merge touched none of the
   workflow's path filter (`src/sme_chatbot/**`, `frontends/**`,
   `tests/unit/**`, `tests/backend_api/**`, `pyproject.toml`, `uv.lock`,
-  `Dockerfile`, `scripts/release_notes_highlights.py`,
+  `Dockerfile`, `.dockerignore`, `scripts/release_notes_highlights.py`,
   `scripts/release_notes_image.sh`, the workflow itself) — a
   docs-only commit, or one that changes only other scripts, cannot move the
   test gate, so an absent run there is expected, not a
