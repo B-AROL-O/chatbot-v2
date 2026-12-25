@@ -235,7 +235,7 @@ notes="$(helm install t "$CHART" --dry-run=client -f "$FULL" --set gradio.auth.u
 expect_no_match "no 'no login' warning with a login" "has no login" "$notes"
 expect_match "notes say the login is a shared gate" "shared by" "$notes"
 
-for tag in 2.6.1 3.0.0-rc.1 latest; do
+for tag in 2.6.1 2.7.0-rc.1 latest; do
   expect_match "release $tag accepted, with a login" "name: GRADIO_AUTH_USERNAME" \
     "$(render -f "$MIN" "${LOGIN[@]}" --set-string image.tag="$tag")"
 done

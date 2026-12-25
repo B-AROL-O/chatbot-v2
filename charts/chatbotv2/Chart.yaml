@@ -9,7 +9,7 @@ type: application
 version: 0.6.0
 # The release the chart deploys by default (image.tag falls back to it).
 # Keep it equal to the latest chatbotv2/v* release.
-appVersion: "3.0.0-rc.1"
+appVersion: "2.7.0-rc.1"
 home: https://github.com/B-AROL-O/chatbot-v2
 sources:
   - https://github.com/B-AROL-O/chatbot-v2
