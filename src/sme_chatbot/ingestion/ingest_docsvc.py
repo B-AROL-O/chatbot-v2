@@ -47,14 +47,12 @@ import pymupdf4llm
 
 from sme_chatbot import config
 from sme_chatbot.clients.docsvc import DocSvcAuthError, DocSvcClient, DocSvcError, DocSvcNotFound, DocSvcNotReady
+from sme_chatbot.index_params import CHUNK_OVERLAP, CHUNK_SIZE, EMBEDDING_MODEL
 from sme_chatbot.ingestion import pipeline
 
 logger = logging.getLogger(__name__)
 
 COLLECTION_NAME = config.CHROMA_DOCSVC_COLLECTION
-EMBEDDING_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"
-CHUNK_SIZE = 1000
-CHUNK_OVERLAP = 200
 EMBED_BATCH_SIZE = 32
 ADD_BATCH_SIZE = 500
 
