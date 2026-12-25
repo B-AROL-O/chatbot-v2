@@ -3,18 +3,18 @@
 Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 [GitHub Releases page](https://github.com/B-AROL-O/chatbot-v2/releases).
 
-## Unreleased
+## 2.6.0 — 2026-12-25
 
 New settings are off by default. The entries marked "Changed" can affect an
 existing deployment: read them before upgrading.
 
 When you upgrade:
 
-1. To use the Gradio login, deploy the new image first. An older image, 2.5.0
-   included, ignores the login settings and serves the page to anyone, also
-   with the new `docker-compose.yml`. Helm chart 0.5.0 refuses `gradio.auth`
-   with an image tagged 2.5.0 or older, but can't check a tag that is not a
-   version, such as `latest`.
+1. To use the Gradio login, deploy the 2.6.0 image first. An older image
+   ignores the login settings and serves the page to anyone, also with the new
+   `docker-compose.yml`. Helm chart 0.5.0 still deploys 2.5.0 by default: set
+   `image.tag` to `2.6.0`. It refuses `gradio.auth` with an image tagged 2.5.0
+   or older, but can't check a tag that is not a version, such as `latest`.
 2. With Docker Compose, copy the new `docker-compose.yml` to every host that
    keeps its own copy. The old one does not pass the login to the frontend.
 3. If you set `CHATBOT_SHARE=true`, set the login too, or the frontend does not
@@ -44,6 +44,8 @@ When you upgrade:
 - `sme-chatbot-eval-retrieval` adds a `reranked` column when `RERANKER_MODEL` is
   set. Its `hybrid` column now always uses as many candidates as the backend
   does, so with a `--depth` other than 20 it can differ from earlier runs
+- `sme-chatbot-eval-trend` shows the reranker of each run, with its status when
+  it was not ready
 - Dependency updates: torch 2.16.0, fastapi 0.168.3, uvicorn 0.58.0,
   sse-starlette 4.0.1
 
