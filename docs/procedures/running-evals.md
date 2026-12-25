@@ -24,9 +24,9 @@ git clone <eval-data-repo-url> data/eval
 
 Set them in `.env` only for a checkout somewhere else. Relative paths are taken
 from the current directory, so run the tools from the repo root. Without the
-checkout, the runner stops with a message saying where to get the data, and
-`tests/unit/test_eval_golden_set.py` is skipped. The other eval tests run on the
-synthetic set in `tests/fixtures/eval/`.
+checkout, the runner stops with a message saying where to get the data. This
+repo's eval tests run on the synthetic set in `tests/fixtures/eval/`; tests that
+pin a real golden set belong to the deployment that owns it.
 
 ## Step 1 — a backend with the corpus in it
 

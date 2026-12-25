@@ -104,6 +104,8 @@ etc.) are never included.
   "pre_search": false,
   "pre_search_results": null,
   "tool_concurrency": 4,
+  "reranker": null,
+  "reranker_status": "off",
   "auth_mode": "dev",
   "require_scope": false,
   "domains": ["documents", "sample_cdo", "sample_manuals"]
@@ -111,9 +113,13 @@ etc.) are never included.
 ```
 
 Each field reflects one backend setting from `.env.example` (`LLM_*`,
-`CHAT_PRE_SEARCH*`, `CHAT_TOOL_CONCURRENCY`, `AUTH_MODE`); `null` means unset,
+`CHAT_PRE_SEARCH*`, `CHAT_TOOL_CONCURRENCY`, `RERANKER_MODEL`, `AUTH_MODE`); `null` means unset,
 so the LLM server's own default applies. `sme-chatbot-eval` records this
 response with every run, so two runs can be told apart by their settings.
+
+`reranker_status` is the one field that changes while the backend runs: `off`
+(no `RERANKER_MODEL`), `not_loaded`, `loading`, `ready` or `failed`. Results are
+reranked only when it is `ready`.
 
 ## `POST /chat/message`
 

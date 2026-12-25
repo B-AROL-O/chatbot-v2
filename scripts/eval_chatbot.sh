@@ -14,7 +14,7 @@ REMOTE_URL=${EVAL_REMOTE_URL:-}   # set EVAL_REMOTE_URL to use --target remote
 TARGET=localhost
 API_URL=""
 RUN_NAME=""
-EVAL_DATASET=${EVAL_DATASETS_DIR:-data/eval/datasets}/eval-chatbot-arol-domande.csv
+EVAL_DATASET=${EVAL_DATASET:-}   # required: --dataset or $EVAL_DATASET
 EVAL_DOMAIN=documents
 OUT_DIR=${EVAL_RESULTS_DIR:-data/eval/results}
 PDF_DIR=data/eval-reports
@@ -41,7 +41,9 @@ TARGET SELECTION
                         defaults to "custom".
 
 EVAL OPTIONS
-  -d, --dataset CSV     Question set (default: $EVAL_DATASET)
+  -d, --dataset CSV     Question set, e.g. data/eval/datasets/<set>-domande.csv.
+                        Required, unless EVAL_DATASET is set (currently:
+                        ${EVAL_DATASET:-unset})
   -D, --domain NAME     Chat domain: sample_cdo | sample_manuals | documents
                         (default: $EVAL_DOMAIN)
   -n, --run-name NAME   Run name; the run directory is
@@ -76,10 +78,11 @@ OUTPUTS
   The PDF is produced by scripts/publish-md-pdf.sh.
 
 EXAMPLES
-  # Default: evaluate the local backend, produce the PDF
-  $(basename "$0")
+  # Evaluate the local backend on one question set, produce the PDF
+  $(basename "$0") -d data/eval/datasets/<set>-domande.csv
 
-  # Evaluate a deployment
+  # Evaluate a deployment, with the question set taken from the environment
+  export EVAL_DATASET=data/eval/datasets/<set>-domande.csv
   EVAL_REMOTE_URL=http://deploy-host:8000 $(basename "$0") --target remote
 
   # Quick smoke test of 3 questions on that deployment, no PDF
@@ -136,6 +139,7 @@ fi
 [[ -n "$RUN_NAME" ]] || RUN_NAME=$TARGET
 
 cd "$(dirname "$0")/.."
+[[ -n "$EVAL_DATASET" ]] || die "no question set: pass --dataset CSV or set EVAL_DATASET"
 [[ -f "$EVAL_DATASET" ]] || die "dataset not found: $EVAL_DATASET"
 
 [[ $VERBOSE -eq 1 ]] && set -x

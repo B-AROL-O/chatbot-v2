@@ -123,11 +123,24 @@ api:
 
 gradio:
   enabled: true
+  # Must stay 1 with `auth` below: a login is known only to the replica that
+  # took it.
   replicaCount: 1
   # Page heading (GRADIO_TITLE). Empty = "SME Chatbot".
   title: ""
   # Sent as X-User-Id on every chat request (GRADIO_USER_ID).
   userId: ""
+  # Login every visitor must enter (GRADIO_AUTH_USERNAME / _PASSWORD). One
+  # username and password shared by everyone, with no lockout after failed
+  # tries: a basic gate, not a login per user. Use a long random password and
+  # TLS at the ingress. Either the chart creates a Secret from `password`, or
+  # `existingSecret` names one you manage, holding the key
+  # GRADIO_AUTH_PASSWORD. Only the frontend reads it, never the backend.
+  # Needs an image newer than 2.5.0 (image.tag): older ones ignore the login.
+  auth:
+    username: ""
+    password: ""
+    existingSecret: ""
   # Other frontend settings, as environment variables. The backend URL, the
   # server address and CHATBOT_SHARE are set by the chart, and so are
   # ENABLED_DOMAINS and DOCUMENTS_DOMAIN_KEY when `config` sets them, so the

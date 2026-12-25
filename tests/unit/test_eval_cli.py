@@ -1,9 +1,10 @@
 """``sme-chatbot-eval`` over several question sets with one ``--only`` list.
 
-Uses ``--dry-run`` against the three synthetic sets in ``tests/fixtures/eval/``
-(``$EVAL_DATASETS_DIR`` pointed there), so no backend is involved. The question
+Uses ``--dry-run``, or ``--rescore`` on a captured run, against the three
+synthetic sets in ``tests/fixtures/eval/`` (``$EVAL_DATASETS_DIR`` pointed
+there), so no backend is involved. The question
 IDs are unique across the files, which is what lets one ID list span them; the
-same property of the real sets is pinned in ``test_eval_golden_set.py``.
+same property of the real sets is for the deployment that owns them to pin.
 """
 
 from __future__ import annotations
@@ -15,6 +16,8 @@ import pytest
 from sme_chatbot import config
 from sme_chatbot.eval.cli import main
 from sme_chatbot.eval.dataset import discover_datasets, load_dataset
+from sme_chatbot.eval.report import write_all
+from sme_chatbot.eval.runner import EvalResult
 
 EVAL_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "eval"
 
@@ -88,6 +91,21 @@ def test_a_single_dataset_with_no_match_is_still_an_error(capsys):
     assert code == 1
     assert "matched no questions" in captured.err
     assert "skipped" not in captured.out
+
+
+def test_rescore_honours_only(datasets, capsys, tmp_path):
+    """``--rescore … --only Q01,Q02`` used to rescore (and judge) the whole run."""
+    dataset = datasets["fixture-alpha-domande.csv"]
+    captured = [EvalResult(item=item, run_key=item.id, answer="850 kg.") for item in dataset.items]
+    assert len(captured) > 2
+    run = tmp_path / "run"
+    write_all(run, dataset=dataset, results=captured, run_header={}, domain="documents")
+    source = run / "results.json"
+
+    code = main(["--dataset", str(dataset.path), "--rescore", str(source), "--only", "Q01,Q02", "--no-write"])
+
+    assert code == 0
+    assert f"rescored: 2 item(s) from {source}" in capsys.readouterr().out
 
 
 def test_no_eval_checkout_says_where_the_data_lives(monkeypatch, tmp_path, capsys):

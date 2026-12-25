@@ -30,6 +30,8 @@ logger = logging.getLogger(__name__)
 CHATBOT_API_URL = os.environ.get("CHATBOT_API_URL", "http://localhost:8000").rstrip("/")
 GRADIO_USER_ID = os.environ.get("GRADIO_USER_ID")
 CHATBOT_SHARE = os.environ.get("CHATBOT_SHARE", "false").strip().lower() in ("1", "true", "yes")
+GRADIO_AUTH_USERNAME = os.environ.get("GRADIO_AUTH_USERNAME")
+GRADIO_AUTH_PASSWORD = os.environ.get("GRADIO_AUTH_PASSWORD")
 
 DEFAULT_GRADIO_TITLE = "SME Chatbot"
 
@@ -42,6 +44,32 @@ def resolve_title(value: str | None) -> str:
 # Page heading, and the backend's name in the description line. Lets each
 # deployment show its own product name without changing this file.
 GRADIO_TITLE = resolve_title(os.environ.get("GRADIO_TITLE"))
+
+
+def resolve_auth(share: bool, username: str | None, password: str | None) -> tuple[str, str] | None:
+    """The login to require, as ``launch(auth=...)`` takes it, or ``None`` for no login.
+
+    Raises ``ValueError`` when only one of the two values is set, and when ``share`` is on
+    without a login. A share link is open to the whole internet and this frontend relays every
+    question to the backend, so the backend's own ``AUTH_MODE`` would not protect it.
+    Blank values count as unset.
+
+    The login is a basic gate, not a login per user: one username and password shared by
+    everyone, with no rate limit or lockout, and every user reaches the backend as the same
+    ``GRADIO_USER_ID``. Without TLS in front it travels in clear.
+    """
+    username = (username or "").strip()
+    has_password = bool((password or "").strip())
+    if bool(username) != has_password:
+        raise ValueError("set both GRADIO_AUTH_USERNAME and GRADIO_AUTH_PASSWORD, or neither")
+    if has_password:
+        return username, password
+    if share:
+        raise ValueError(
+            "CHATBOT_SHARE=true publishes a public gradio.live link, so it needs a login: "
+            "set GRADIO_AUTH_USERNAME and GRADIO_AUTH_PASSWORD, or CHATBOT_SHARE=false"
+        )
+    return None
 
 
 def fallback_domains(enabled: str | None, documents_key: str | None) -> list[str]:
@@ -478,9 +506,18 @@ def launch_options() -> dict:
     }
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """Check the login settings, then build and launch the app."""
+    try:
+        auth = resolve_auth(CHATBOT_SHARE, GRADIO_AUTH_USERNAME, GRADIO_AUTH_PASSWORD)
+    except ValueError as exc:
+        raise SystemExit(f"Gradio frontend not started: {exc}") from exc
     app = build_app()
     app.queue()
     if CHATBOT_SHARE:
-        logger.info("CHATBOT_SHARE is set - launching with a public gradio.live share link")
-    app.launch(**launch_options())
+        logger.info("CHATBOT_SHARE is set - launching with a public gradio.live share link, behind the login")
+    app.launch(**launch_options(), auth=auth)
+
+
+if __name__ == "__main__":
+    main()

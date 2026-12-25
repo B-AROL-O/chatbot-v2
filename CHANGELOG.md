@@ -3,6 +3,50 @@
 Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 [GitHub Releases page](https://github.com/B-AROL-O/chatbot-v2/releases).
 
+## Unreleased
+
+New settings are off by default. The entries marked "Changed" can affect an
+existing deployment: read them before upgrading.
+
+When you upgrade:
+
+1. To use the Gradio login, deploy the new image first. An older image, 2.5.0
+   included, ignores the login settings and serves the page to anyone, also
+   with the new `docker-compose.yml`. Helm chart 0.5.0 refuses `gradio.auth`
+   with an image tagged 2.5.0 or older, but can't check a tag that is not a
+   version, such as `latest`.
+2. With Docker Compose, copy the new `docker-compose.yml` to every host that
+   keeps its own copy. The old one does not pass the login to the frontend.
+3. If you set `CHATBOT_SHARE=true`, set the login too, or the frontend does not
+   start.
+
+- `GRADIO_AUTH_USERNAME` and `GRADIO_AUTH_PASSWORD`: a login page in front of
+  the Gradio frontend. One username and password shared by everyone, with no
+  lockout after failed tries: a basic gate, not a login per user. Use a long
+  random password, and TLS in front of it
+- Changed: with `CHATBOT_SHARE=true` the frontend refuses to start without that
+  login. The public `gradio.live` link was open to anyone who had it
+- Helm chart 0.5.0: `gradio.auth` sets the login. The password sits in a Secret
+  of its own, which the backend never reads. The Gradio probes check `/`
+  instead of `/config`, which answers `401` once a login is set. With a login,
+  `gradio.replicaCount` must stay 1
+- `RERANKER_MODEL`: a cross-encoder that reorders the results of
+  `search_documents`. It never adds a result, so what the user may see does not
+  change. It takes seconds per search on a CPU, and the model is not in the
+  Docker image. `GET /config` reports `reranker` and `reranker_status`. See
+  `docs/procedures/docker-deployment.md`
+- Fixed: a search for a serial number that the model sends as a number instead
+  of text no longer fails
+- Fixed: when the user leaves in the middle of an answer, the backend stops the
+  LLM call. It used to run to the end
+- Changed: `scripts/eval_chatbot.sh` has no default question set. Pass
+  `--dataset` or set `EVAL_DATASET`
+- `sme-chatbot-eval-retrieval` adds a `reranked` column when `RERANKER_MODEL` is
+  set. Its `hybrid` column now always uses as many candidates as the backend
+  does, so with a `--depth` other than 20 it can differ from earlier runs
+- Dependency updates: torch 2.16.0, fastapi 0.168.3, uvicorn 0.58.0,
+  sse-starlette 4.0.1
+
 ## 2.5.0 — 2026-12-24
 
 Mostly security fixes. The entries marked "Changed" can affect an existing

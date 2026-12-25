@@ -53,7 +53,8 @@ services:
     # synced and its bin/ is on PATH (see Dockerfile), so the venv's own
     # python is used directly.
     command: python frontends/gradio_app.py
-    # Loopback only by default, like chatbot-api: Gradio has no login.
+    # Loopback only by default, like chatbot-api: Gradio has no login unless
+    # GRADIO_AUTH_USERNAME and GRADIO_AUTH_PASSWORD are set.
     ports:
       - "${CHATBOT_BIND_ADDRESS:-127.0.0.1}:7860:7860"
     environment:
@@ -63,25 +64,29 @@ services:
       # The rest comes from .env (a shell variable of the same name wins), and
       # stays unset when it is not there. Listed one by one instead of with
       # env_file, which would give this container every secret in .env: the
-      # frontend needs none. Add a line here for any other setting it needs.
+      # frontend needs none of the backend's. Add a line here for any other setting it needs.
       - CHATBOT_SHARE
       - DOCUMENTS_DOMAIN_KEY
       - ENABLED_DOMAINS
       - GRADIO_ANALYTICS_ENABLED
+      # The frontend's own login, the one password this container needs.
+      - GRADIO_AUTH_PASSWORD
+      - GRADIO_AUTH_USERNAME
       - GRADIO_ROOT_PATH
       - GRADIO_TITLE
       - GRADIO_USER_ID
       - LOG_LEVEL
     # The image's HEALTHCHECK probes the backend on :8000, which this
-    # container doesn't serve: probe Gradio's own :7860 instead. GET /config
-    # is served by Gradio itself and answers even while the backend is down,
-    # so this reports the frontend's health, not the backend's.
+    # container doesn't serve: probe Gradio's own :7860 instead. GET / is
+    # served by Gradio itself and answers even while the backend is down, so
+    # this reports the frontend's health, not the backend's. Not GET /config:
+    # it answers 401 when a login is set (GRADIO_AUTH_USERNAME).
     healthcheck:
       test:
         - CMD
         - python
         - -c
-        - import urllib.request; urllib.request.urlopen('http://localhost:7860/config', timeout=4)
+        - import urllib.request; urllib.request.urlopen('http://localhost:7860/', timeout=4)
       interval: 30s
       timeout: 5s
       start_period: 30s

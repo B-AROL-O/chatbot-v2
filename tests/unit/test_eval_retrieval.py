@@ -6,6 +6,8 @@ printed-page mapping) and the recall arithmetic, not retrieval quality.
 
 from __future__ import annotations
 
+import pytest
+
 from sme_chatbot.eval import retrieval
 from sme_chatbot.eval.dataset import EvalItem
 from sme_chatbot.tools import docsvc_rag
@@ -65,3 +67,34 @@ def test_recall_at_counts_ranks_within_k():
     assert retrieval.recall_at(ranks, "hybrid", 5) == 1.0
     assert retrieval.recall_at(ranks, "lexical", 1) == 0.0
     assert "| @5 |" in retrieval.render(ranks, (1, 5))
+
+
+def test_the_reranked_column_appears_only_with_a_reranker(monkeypatch):
+    monkeypatch.setattr(docsvc_rag, "_dense_hits", lambda q, where, k: [])
+    monkeypatch.setattr(docsvc_rag, "_lexical_hits", lambda q, where, k: [_hit(40), _hit(18)])
+
+    monkeypatch.setattr(docsvc_rag, "_get_reranker", lambda wait=False: None)
+    without = retrieval.rank_item(_item(), 20, offset=10, tolerance=2)
+    monkeypatch.setattr(docsvc_rag, "_get_reranker", lambda wait=False: object())
+    monkeypatch.setattr(docsvc_rag, "_rerank", lambda q, hits: hits[::-1])
+    with_reranker = retrieval.rank_item(_item(), 20, offset=10, tolerance=2)
+
+    assert "reranked" not in without.ranks
+    assert "reranked" not in retrieval.render([without], (1,))
+    assert (with_reranker.ranks["hybrid"], with_reranker.ranks["reranked"]) == (2, 1)
+    assert "| hybrid | reranked |" in retrieval.render([with_reranker], (1,))
+
+
+@pytest.mark.parametrize("depth", [5, 50])
+def test_the_reranker_sees_productions_candidates_at_any_depth(monkeypatch, depth):
+    seen = []
+    monkeypatch.setattr(docsvc_rag, "_dense_hits", lambda q, where, k: [_hit(p) for p in range(100, 100 + k)])
+    monkeypatch.setattr(docsvc_rag, "_lexical_hits", lambda q, where, k: [_hit(p) for p in range(200, 200 + k)])
+    monkeypatch.setattr(docsvc_rag, "_get_reranker", lambda wait=False: object())
+    monkeypatch.setattr(docsvc_rag, "_rerank", lambda q, hits: seen.append(len(hits)) or hits)
+
+    # PDF page 111 is dense rank 12: found by dense only when the depth reported reaches it.
+    rank = retrieval.rank_item(_item(gold_pages=frozenset({101})), depth, offset=10, tolerance=0)
+
+    assert seen == [2 * docsvc_rag._CANDIDATES]
+    assert rank.ranks["dense"] == (12 if depth == 50 else None)

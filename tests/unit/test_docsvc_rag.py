@@ -22,8 +22,10 @@ from __future__ import annotations
 
 import importlib
 import json
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -54,6 +56,7 @@ def docsvc_rag_module(tmp_path, monkeypatch):
     recomputed against the tmp path.
     """
     monkeypatch.setenv("CHROMA_DOCSVC_DIR", str(tmp_path / "chroma_docsvc_db"))
+    monkeypatch.setenv("RERANKER_MODEL", "")
 
     from sme_chatbot import config as config_module
 
@@ -874,6 +877,47 @@ def _serial_chunks(*serials):
     ]
 
 
+def _dispatch_recording_the_where(docsvc_rag_module, monkeypatch, args, identity=None):
+    """Dispatch one search_documents call with a stubbed library; return (result, where filters used)."""
+    wheres = []
+
+    def fake_search(query, n_results, identity, category, serial, customer, language):
+        where = docsvc_rag_module.build_where(
+            identity, category=category, serial=serial, customer=customer, language=language
+        )
+        wheres.append(where)
+        return [("id-1", "text", {"document_id": "doc-1"}, 0.1)]
+
+    monkeypatch.setattr(docsvc_rag_module, "_ensure_loaded", lambda: None)
+    monkeypatch.setattr(docsvc_rag_module, "_known_customers", list)
+    monkeypatch.setattr(docsvc_rag_module, "_search", fake_search)
+    return json.loads(docsvc_rag_module.make_dispatch(identity)("search_documents", args)), wheres
+
+
+def test_a_serial_sent_as_a_number_searches_like_the_same_text(docsvc_rag_module, monkeypatch):
+    """The model sometimes sends ``"serial": 90001`` although the schema says string."""
+    result, wheres = _dispatch_recording_the_where(docsvc_rag_module, monkeypatch, {"query": "q", "serial": 90001})
+    assert "error" not in result
+    assert wheres == [{"serial": "90001"}]
+
+
+def test_a_numeric_serial_outside_the_scope_still_matches_nothing(docsvc_rag_module, monkeypatch):
+    identity = RequestIdentity(permitted_serials=["90001"])
+    result, wheres = _dispatch_recording_the_where(
+        docsvc_rag_module, monkeypatch, {"query": "q", "serial": 90002}, identity
+    )
+    assert "error" not in result
+    assert wheres == [{"serial": {"$in": ["__none__"]}}]
+
+
+def test_other_text_arguments_sent_as_numbers_are_accepted_too(docsvc_rag_module, monkeypatch):
+    result, wheres = _dispatch_recording_the_where(
+        docsvc_rag_module, monkeypatch, {"query": 90001, "customer": 1234, "n_results": 3}
+    )
+    assert "error" not in result
+    assert wheres == [{"customer": "1234"}]
+
+
 def test_resolve_serial_finds_alphanumeric_serials_stored_in_lowercase(docsvc_rag_module, monkeypatch):
     """Serials like "123B" and "M0012345" were invisible to the 5-digit-only detector, so no
     machine was bound and the prompt told the model to ask which machine it was."""
@@ -1017,3 +1061,204 @@ def test_concurrent_first_lexical_lookups_build_one_index(docsvc_rag_module, mon
     assert found == [None] * 4
     assert len(built) == 1
     assert caplog.text.count("not found; search_documents is dense-only") == 1
+
+
+# --- Optional reranker (RERANKER_MODEL) --------------------------------------
+
+
+class _FakeReranker:
+    """Scores a (query, text) pair by the text's position in ``best_first``."""
+
+    def __init__(self, best_first):
+        self.best_first = best_first
+        self.pairs: list = []
+
+    def predict(self, pairs, **_):
+        self.pairs.append(pairs)
+        return np.array([-self.best_first.index(text) for _, text in pairs], dtype=float)
+
+
+def _hits(*names):
+    return [(name, name, {}, None) for name in names]
+
+
+def _enable_reranker(module, monkeypatch, reranker):
+    monkeypatch.setattr(module.config, "RERANKER_MODEL", "some/reranker")
+    monkeypatch.setattr(module, "_reranker", reranker)
+
+
+def test_reranking_is_off_by_default(docsvc_rag_module, monkeypatch):
+    monkeypatch.setattr(docsvc_rag_module, "_open_reranker", lambda: pytest.fail("the reranker was loaded"))
+    hits = _hits("a", "b", "c")
+
+    assert docsvc_rag_module.config.RERANKER_MODEL == ""
+    assert docsvc_rag_module._rerank("q", hits) == hits
+
+
+def test_rerank_blends_both_orders(docsvc_rag_module, monkeypatch):
+    _enable_reranker(docsvc_rag_module, monkeypatch, _FakeReranker(["d", "b", "a", "c"]))
+
+    ranked = docsvc_rag_module._rerank("q", _hits("a", "b", "c", "d"))
+
+    # a: 1/61 + 1/63, b: 1/62 + 1/62, d: 1/64 + 1/61, c: 1/63 + 1/64. The retrievers alone
+    # give a, b, c, d and the reranker alone d, b, a, c.
+    assert [h[0] for h in ranked] == ["a", "b", "d", "c"]
+
+
+def test_rerank_ties_keep_the_retrievers_order(docsvc_rag_module, monkeypatch):
+    _enable_reranker(docsvc_rag_module, monkeypatch, _FakeReranker(["b", "a"]))
+    assert [h[0] for h in docsvc_rag_module._rerank("q", _hits("a", "b"))] == ["a", "b"]
+
+
+def test_a_failing_reranker_keeps_the_retrievers_order(docsvc_rag_module, monkeypatch, caplog):
+    class _Broken:
+        def predict(self, pairs, **_):
+            raise RuntimeError("out of memory")
+
+    _enable_reranker(docsvc_rag_module, monkeypatch, _Broken())
+    hits = _hits("a", "b")
+
+    assert docsvc_rag_module._rerank("q", hits) == hits
+    assert "Reranking failed" in caplog.text
+
+
+def test_a_reranker_that_cannot_load_is_tried_once(docsvc_rag_module, monkeypatch, caplog):
+    import sentence_transformers
+
+    _fake_model_config(monkeypatch)
+    loads = []
+
+    def _missing(name, **_):
+        loads.append(name)
+        raise OSError("no such model")
+
+    monkeypatch.setattr(sentence_transformers, "CrossEncoder", _missing)
+    monkeypatch.setattr(docsvc_rag_module.config, "RERANKER_MODEL", "some/reranker")
+    hits = _hits("a", "b")
+
+    assert docsvc_rag_module._get_reranker(wait=True) is None
+    assert docsvc_rag_module._rerank("q", hits) == hits
+    assert loads == ["some/reranker"]
+    assert docsvc_rag_module.reranker_status() == "failed"
+    assert "could not be loaded" in caplog.text
+
+
+def _fake_model_config(monkeypatch, architecture="XLMRobertaForSequenceClassification", num_labels=1):
+    import transformers
+
+    model_config = SimpleNamespace(architectures=[architecture], num_labels=num_labels)
+    monkeypatch.setattr(transformers.AutoConfig, "from_pretrained", lambda name: model_config)
+
+
+@pytest.mark.parametrize(
+    ("architecture", "num_labels"), [("BertModel", 1), ("BertForSequenceClassification", 3)]
+)
+def test_a_model_that_is_not_a_reranker_is_refused(docsvc_rag_module, monkeypatch, caplog, architecture, num_labels):
+    """An embedding model loads as a CrossEncoder too, and scores at random."""
+    import sentence_transformers
+
+    _fake_model_config(monkeypatch, architecture, num_labels)
+    monkeypatch.setattr(sentence_transformers, "CrossEncoder", lambda *a, **k: pytest.fail("weights were loaded"))
+    monkeypatch.setattr(docsvc_rag_module.config, "RERANKER_MODEL", "some/model")
+
+    assert docsvc_rag_module._get_reranker(wait=True) is None
+    assert "not a reranker" in caplog.text
+
+
+def test_a_real_reranker_config_is_accepted(docsvc_rag_module, monkeypatch):
+    import sentence_transformers
+
+    _fake_model_config(monkeypatch)
+    monkeypatch.setattr(sentence_transformers, "CrossEncoder", lambda *a, **k: "loaded")
+    monkeypatch.setattr(docsvc_rag_module.config, "RERANKER_MODEL", "some/reranker")
+
+    assert docsvc_rag_module._get_reranker(wait=True) == "loaded"
+    assert docsvc_rag_module.reranker_status() == "ready"
+
+
+def test_several_scores_per_pair_keep_the_retrievers_order(docsvc_rag_module, monkeypatch, caplog):
+    class _MultiLabel:
+        def predict(self, pairs, **_):
+            return np.zeros((len(pairs), 3))
+
+    _enable_reranker(docsvc_rag_module, monkeypatch, _MultiLabel())
+    hits = _hits("a", "b")
+
+    assert docsvc_rag_module._rerank("q", hits) == hits
+    assert "Reranking failed" in caplog.text
+
+
+def test_searches_do_not_wait_for_the_reranker_to_load(docsvc_rag_module, monkeypatch):
+    release = threading.Event()
+    opened = []
+
+    def _slow_open():
+        opened.append(1)
+        assert release.wait(10)
+        return _FakeReranker(["d", "b", "a", "c"])
+
+    monkeypatch.setattr(docsvc_rag_module.config, "RERANKER_MODEL", "some/reranker")
+    monkeypatch.setattr(docsvc_rag_module, "_open_reranker", _slow_open)
+    hits = _hits("a", "b", "c", "d")
+    assert docsvc_rag_module.reranker_status() == "not_loaded"
+    try:
+        # Would hang here, until the timeout above, if a search waited for the load.
+        assert docsvc_rag_module._rerank("q", hits) == hits
+        assert docsvc_rag_module._rerank("q", hits) == hits
+        assert docsvc_rag_module._reranker is None
+    finally:
+        release.set()
+
+    assert docsvc_rag_module._get_reranker(wait=True) is not None
+    assert opened == [1]
+    assert [h[0] for h in docsvc_rag_module._rerank("q", hits)] == ["a", "b", "d", "c"]
+
+
+def test_concurrent_first_reranks_load_one_model(docsvc_rag_module, monkeypatch):
+    loads = []
+
+    def _slow_open():
+        loads.append(1)
+        time.sleep(0.05)
+        return _FakeReranker(["a", "b"])
+
+    monkeypatch.setattr(docsvc_rag_module.config, "RERANKER_MODEL", "some/reranker")
+    monkeypatch.setattr(docsvc_rag_module, "_open_reranker", _slow_open)
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda _: docsvc_rag_module._get_reranker(wait=True), range(4)))
+
+    assert loads == [1]
+
+
+@pytest.mark.parametrize("hybrid", [True, False])
+def test_search_reranks_every_permitted_candidate_before_cutting(docsvc_rag_module, monkeypatch, hybrid):
+    """The reranker sees more than ``n_results`` hits, and only ones the identity permits."""
+    secret = ("s::v1::p1::c0", "PRODUZIONE NOMINALE riservata", _manual_meta("s", 1, filename="secret.pdf"))
+    chunks = _MANUAL_CHUNKS + [secret]
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=chunks)
+    if hybrid:
+        _build_lexical(docsvc_rag_module, chunks)
+    else:
+        monkeypatch.setattr(docsvc_rag_module.config, "RETRIEVAL_MODE", "dense")
+    reranker = _FakeReranker([text for _, text, _ in chunks])
+    _enable_reranker(docsvc_rag_module, monkeypatch, reranker)
+
+    res = docsvc_rag_module.search_documents(
+        "produzione nominale", n_results=1, identity=RequestIdentity(permitted_document_ids=["m"])
+    )
+
+    assert len(res["results"]) == 1
+    [pairs] = reranker.pairs
+    assert {query for query, _ in pairs} == {"produzione nominale"}
+    assert len(pairs) >= docsvc_rag_module._CANDIDATES
+    assert secret[1] not in {text for _, text in pairs}
+
+
+def test_warm_up_loads_the_reranker(docsvc_rag_module, counted_model_loads, monkeypatch):
+    _seed_collection(docsvc_rag_module.CHROMA_DIR, _CHUNKS)
+    monkeypatch.setattr(docsvc_rag_module.config, "RERANKER_MODEL", "some/reranker")
+    monkeypatch.setattr(docsvc_rag_module, "_open_reranker", lambda: _FakeReranker([]))
+
+    docsvc_rag_module.warm_up()
+
+    assert docsvc_rag_module._reranker

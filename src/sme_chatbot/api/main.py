@@ -35,6 +35,7 @@ from sme_chatbot.core.events import (
 )
 from sme_chatbot.telemetry import names as metric_names
 from sme_chatbot.telemetry.recorder import ERROR_CANCELLED, NULL_RECORDER, NullRecorder, error_type_of
+from sme_chatbot.tools import docsvc_rag
 from sme_chatbot.tools.warmup import warm_up
 
 logger = logging.getLogger(__name__)
@@ -198,6 +199,8 @@ def create_app() -> FastAPI:
             "pre_search": config.CHAT_PRE_SEARCH,
             "pre_search_results": config.CHAT_PRE_SEARCH_RESULTS,
             "tool_concurrency": config.CHAT_TOOL_CONCURRENCY,
+            "reranker": config.RERANKER_MODEL or None,
+            "reranker_status": docsvc_rag.reranker_status(),
             "auth_mode": config.AUTH_MODE,
             "require_scope": config.REQUIRE_SCOPE,
             "domains": sorted(DOMAINS.keys()),

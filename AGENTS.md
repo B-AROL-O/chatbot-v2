@@ -107,7 +107,7 @@ Runtime — answering a chat message
 | `src/sme_chatbot/tools/cdo_sql.py` | Read-only SQL executor: sanitizes input (only `SELECT`/`WITH`, blocks writes), opens SQLite in read-only mode, caps at 200 rows; stops a query after `MAX_QUERY_SECONDS` and limits value and result size (ADR-0002) |
 | `src/sme_chatbot/tools/cdo_rag.py` | Chroma semantic search: lazy-loaded embedding model + persistent collection |
 | `src/sme_chatbot/tools/manuals_rag.py` | Manual-specific RAG tool (separate Chroma collection) |
-| `src/sme_chatbot/tools/docsvc_rag.py` | `search_documents` (hybrid dense + BM25, RRF-fused) and `read_pages` over the DocumentService collection, with `access_filter.py`-built identity/scope filters; `resolve_serial` scopes a conversation to the matricola it names |
+| `src/sme_chatbot/tools/docsvc_rag.py` | `search_documents` (hybrid dense + BM25, RRF-fused, optionally reranked by the `RERANKER_MODEL` cross-encoder) and `read_pages` over the DocumentService collection, with `access_filter.py`-built identity/scope filters; `resolve_serial` scopes a conversation to the matricola it names |
 | `src/sme_chatbot/tools/lexical_index.py` | SQLite FTS5 keyword index over the same chunk ids (`sme-ingest-docsvc --build-lexical-index`). A recall aid only: hits are re-fetched from Chroma under the caller's `where`, which stays the access gate |
 | `src/sme_chatbot/clients/docsvc.py` | DocumentService REST client (MSAL client-credentials, paging, presigned download) |
 | `src/sme_chatbot/ingestion/ingest_docsvc.py` | DocumentService → ChromaDB ingestion pipeline; CLI entry point `sme-ingest-docsvc`; `--prune` removes documents no longer in DocumentService, each confirmed by id |
@@ -204,8 +204,8 @@ eval runner (`test_eval_dataset.py`, `test_eval_scoring.py`, `test_eval_report.p
 `test_eval_runner.py`) — the scoring suite is the load-bearing one: it pins the
 chapter-reference/matricola filters that keep `anchor_recall` from scoring
 answers against their own cross-references. The eval tests run on the synthetic set in
-`tests/fixtures/eval/`; `test_eval_golden_set.py` pins the real golden set and runs only
-when the eval repo is checked out at `data/eval/` (skipped otherwise).
+`tests/fixtures/eval/`. Oracles on a real golden set belong to the deployment that owns
+it, not to this repo.
 
 ## Linting
 

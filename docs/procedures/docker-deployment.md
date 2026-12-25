@@ -147,7 +147,7 @@ The image declares a `HEALTHCHECK` that polls `GET /health` on port 8000, so
 `chatbot-gradio` declares `depends_on: condition: service_healthy`, so
 `docker compose up` starts it only after the backend is healthy. Nothing
 listens on :8000 in `chatbot-gradio`, so compose overrides the image's
-healthcheck for it with one that polls Gradio's own `GET /config` on :7860.
+healthcheck for it with one that polls Gradio's own `GET /` on :7860.
 That endpoint answers even while the backend is down, so `(healthy)` there
 means the frontend is up, not the backend.
 
@@ -207,11 +207,47 @@ the frontend needs another. Key ones (full reference: `.env.example`):
 | `ENABLED_DOMAINS` | Comma-separated domain keys to serve. Empty (default) serves all of them, the sample domains included, or only the documents domain when `REQUIRE_SCOPE=true`. A left-out domain is missing from `GET /health` and gets `422` on `POST /chat/message`; its store is not warmed. A key that names no domain stops the API at startup. **Set it wherever real users are**, to the documents domain's key alone: the `DOCUMENTS_DOMAIN_KEY` value, `documents` by default. The sample domains expose order data. `chatbot-gradio` reads it too, from the same `.env`, so its fallback list (used when `/health` can't be reached at startup) offers only served domains |
 | `CHATBOT_API_URL` | Set automatically for `chatbot-gradio` in `docker-compose.yml` |
 | `GRADIO_TITLE` | Page heading of the Gradio frontend, also used as the backend's name in its description line. Default `SME Chatbot`; blank means the default. Read at startup |
+| `GRADIO_AUTH_USERNAME`, `GRADIO_AUTH_PASSWORD` | Login every visitor of the Gradio frontend must enter. Set both or neither; unset means no login. A basic gate, not a login per user: one password shared by everyone, with no lockout after failed tries, sent in clear over plain HTTP on :7860. Use a long random password and TLS in front of :7860, or keep `CHATBOT_SHARE` off wherever real data is served |
+| `CHATBOT_SHARE` | `true` also publishes the frontend on a public `gradio.live` link. The frontend refuses to start with it unless the login above is set. Default `false` |
 | `RETRIEVAL_WARMUP` | `off` (default), `on` or `full` — load the retrieval stores at startup instead of on the first request; see below |
+| `RERANKER_MODEL` | Empty (default) = off. A cross-encoder that reranks search candidates in the documents domain; see below |
 | `HF_TOKEN` | Hugging Face token (only needed if the embedding model is gated) |
 | `LOG_LEVEL` | Python log level — `INFO` (default) or `DEBUG`. `DEBUG` also logs each user message, answer and tool call (search queries, SQL); `INFO` never does |
 | `OTEL_METRICS_ENABLED` / `OTEL_LOGS_ENABLED` | `false` (default). Export metrics / log records over OTLP; see [Exporting metrics and logs over OTLP](#exporting-metrics-and-logs-over-otlp) |
 | `OTEL_EXPORTER_OTLP_*`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_METRIC_EXPORT_INTERVAL` | The standard OpenTelemetry SDK settings (endpoint, protocol, headers, TLS, timeout); `.env.example` lists them |
+
+### Reranking search results (`RERANKER_MODEL`)
+
+With a cross-encoder set, for example `BAAI/bge-reranker-v2-m3`, every
+`search_documents` call scores its candidates (up to 40) against the query and
+blends that order with the retrievers' order (reciprocal rank fusion, equal
+weights). It only reorders candidates: the number of results and the access
+rules do not change.
+
+- **Speed.** `bge-reranker-v2-m3` took 5 to 6 s per search on 16 CPU threads.
+  Searches are reranked one at a time, so concurrent requests queue. Measure it
+  on your hardware before turning it on.
+- **The model is not in the image**, and the image runs with
+  `HF_HUB_OFFLINE=1`, so a model id does not load there. Download the model
+  (about 2.3 GB) under the mounted `data/` and set its path:
+
+  ```bash
+  uvx --from huggingface_hub hf download BAAI/bge-reranker-v2-m3 \
+    --local-dir data/models/bge-reranker-v2-m3
+  # .env: RERANKER_MODEL=/app/data/models/bge-reranker-v2-m3
+  ```
+
+- **Loading runs in the background.** Until it ends, results keep the usual
+  order. `RETRIEVAL_WARMUP=on` or `full` starts it at startup instead of on the
+  first search.
+- **If the model can't load or fails**, the backend logs a warning and returns
+  results in the usual order. The same goes for a model that is not a reranker
+  (a sequence-classification model with one label), such as an embedding model.
+  After a failed load, restart to try again.
+- `GET /config` reports `reranker` and `reranker_status`. Wait for `ready`
+  before measuring with it.
+
+`sme-chatbot-eval-retrieval` adds a `reranked` column when it is set.
 
 ### Warming up retrieval at startup (`RETRIEVAL_WARMUP`)
 

@@ -14,7 +14,8 @@ _PASSED = {entry.split("=", 1)[0] for entry in _GRADIO["environment"]}
 
 def test_the_frontend_does_not_get_the_whole_env_file():
     assert "env_file" not in _GRADIO
-    assert not {name for name in _PASSED if re.search("SECRET|TOKEN|PASSWORD|API_KEY", name)}
+    secrets = {name for name in _PASSED if re.search("SECRET|TOKEN|PASSWORD|API_KEY", name)}
+    assert secrets == {"GRADIO_AUTH_PASSWORD"}  # the frontend's own login
 
 
 def test_the_frontend_gets_every_setting_it_reads():
