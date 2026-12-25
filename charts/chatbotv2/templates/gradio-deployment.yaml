@@ -43,7 +43,7 @@ spec:
       # the backend answers, like compose's depends_on: service_healthy.
       initContainers:
         - name: wait-for-api
-          image: {{ include "chatbotv2.image" . | quote }}
+          image: {{ include "chatbotv2.gradioImage" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command:
             - python
@@ -63,9 +63,8 @@ spec:
             {{- toYaml .Values.securityContext | nindent 12 }}
       containers:
         - name: gradio
-          image: {{ include "chatbotv2.image" . | quote }}
+          image: {{ include "chatbotv2.gradioImage" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          # Same image as the backend; only the command differs.
           command: ["python", "frontends/gradio_app.py"]
           # Only what the frontend needs: no backend settings, no backend
           # secrets. Its own login password comes from its own Secret.

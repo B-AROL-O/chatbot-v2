@@ -7,11 +7,15 @@ document library — through one FastAPI backend and a thin Gradio frontend.
 
 See `AGENTS.md` for the full architecture/coding-conventions doc.
 
-**Container image:**
-[`ghcr.io/b-arol-o/chatbotv2`](https://github.com/B-AROL-O/chatbot-v2/pkgs/container/chatbotv2),
-public, for `linux/amd64` and `linux/arm64`. Each
-[release](https://github.com/B-AROL-O/chatbot-v2/releases) publishes a version
-tag (e.g. `2.1.0`) and moves `latest`.
+**Container images:** one per role, public, for `linux/amd64` and `linux/arm64`.
+Each [release](https://github.com/B-AROL-O/chatbot-v2/releases) publishes the three
+with its version as the tag, and a stable one moves `latest`. Up to 2.6.0,
+`chatbotv2` ran every role.
+
+- [`ghcr.io/b-arol-o/chatbotv2`](https://github.com/B-AROL-O/chatbot-v2/pkgs/container/chatbotv2):
+  the backend
+- `ghcr.io/b-arol-o/chatbotv2-gradio`: the Gradio frontend
+- `ghcr.io/b-arol-o/chatbotv2-ingest`: the ingestion commands
 
 ## Architecture
 
@@ -277,12 +281,12 @@ DocumentService ingestion, eval, logging, log shipping) are documented in
 ## Docker Compose
 
 ```bash
-docker compose pull        # the released image, ghcr.io/b-arol-o/chatbotv2:latest
+docker compose pull        # the released images
 docker compose up          # chatbot-api on :8000, chatbot-gradio on :7860
+docker compose run --rm chatbot-ingest sme-ingest-docsvc --limit 5   # ingestion, on request
 ```
 
-Both services run the released image. Set
-`CHATBOT_IMAGE=ghcr.io/b-arol-o/chatbotv2:<version>` to pin a release.
+Set `CHATBOT_VERSION=<version>` in `.env` to pin a release.
 
 The CPU-only `Dockerfile` in your checkout builds one image per role: `backend` (the
 default target), `gradio` and `ingest`. See
@@ -292,7 +296,7 @@ walkthrough (building, port conflicts, useful commands).
 ## Kubernetes
 
 The Helm chart in [`charts/chatbotv2/`](charts/chatbotv2/) deploys the
-released image: the backend, the optional Gradio frontend, their settings and
+released images: the backend, the optional Gradio frontend, their settings and
 the data volume.
 
 ```bash

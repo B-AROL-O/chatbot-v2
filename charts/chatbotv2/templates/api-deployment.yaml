@@ -46,6 +46,11 @@ spec:
           command: ["sme-chatbot-api"]
           envFrom:
             {{- include "chatbotv2.backendEnvFrom" . | nindent 12 }}
+          {{- if include "chatbotv2.hasSecret" . }}
+          # The Secret also holds the ingestor's credentials: not for the backend.
+          env:
+            {{- include "chatbotv2.blankSecrets" (include "chatbotv2.ingestionSecretKeys" .) | nindent 12 }}
+          {{- end }}
           ports:
             - name: http
               containerPort: 8000

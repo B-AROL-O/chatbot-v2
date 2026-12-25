@@ -6,10 +6,10 @@ description: >-
   frontend, and the data volume their stores live on
 type: application
 # The chart's own version. Bump it on any change under charts/chatbotv2/.
-version: 0.5.1
+version: 0.6.0
 # The release the chart deploys by default (image.tag falls back to it).
 # Keep it equal to the latest chatbotv2/v* release.
-appVersion: "2.6.0"
+appVersion: "3.0.0-rc.1"
 home: https://github.com/B-AROL-O/chatbot-v2
 sources:
   - https://github.com/B-AROL-O/chatbot-v2
