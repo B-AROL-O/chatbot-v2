@@ -43,6 +43,9 @@ Secrets go in `.env` only — never commit them.
 
 ## Normal ingestion
 
+Outside Docker, run `uv run sme-fetch-model` once first: it downloads the embedding
+model (about 480 MB).
+
 ```bash
 uv run sme-ingest-docsvc --limit 5 --dry-run   # preview: list + parse decisions, no writes
 uv run sme-ingest-docsvc --limit 5             # populate data/chroma_docsvc_db

@@ -13,6 +13,7 @@ on:
       - 'frontends/**'
       - 'tests/unit/**'
       - 'tests/backend_api/**'
+      - 'tests/fixtures/embedding/**'
       - 'pyproject.toml'
       - 'uv.lock'
       - 'Dockerfile'
@@ -26,6 +27,7 @@ on:
       - 'frontends/**'
       - 'tests/unit/**'
       - 'tests/backend_api/**'
+      - 'tests/fixtures/embedding/**'
       - 'pyproject.toml'
       - 'uv.lock'
       - 'Dockerfile'
@@ -123,8 +125,9 @@ jobs:
           # `pipefail` git's resulting SIGPIPE would mask a genuine hit.
           CHANGED="$(git diff --name-only "$RANGE")"
           # This workflow counts too: a change to the build job below should
-          # be proven by running it.
-          if grep -qE '^(Dockerfile|pyproject\.toml|uv\.lock|\.github/workflows/ci-chatbot\.yml)$' <<<"$CHANGED"; then
+          # be proven by running it. So does the code that computes the vectors:
+          # only this job has the model to check them with.
+          if grep -qE '^(Dockerfile|pyproject\.toml|uv\.lock|\.github/workflows/ci-chatbot\.yml|src/sme_chatbot/(fetch_model|index_params|local_models)\.py|tests/fixtures/embedding/.*)$' <<<"$CHANGED"; then
             echo "build=true" >> "$GITHUB_OUTPUT"
           else
             echo "build=false" >> "$GITHUB_OUTPUT"
@@ -152,14 +155,14 @@ jobs:
             --platform "${PLATFORM}" \
             -t "sme-chatbot:ci-${{ github.event.pull_request.number || github.sha }}" .
 
-      # The model must be baked into the runtime image, not left in
-      # the builder stage. No network, so a missing model fails here instead of
-      # being downloaded on the first request; HF_HUB_OFFLINE makes that
-      # failure immediate rather than a timeout. amd64 only: the arm64 image
-      # is the same Dockerfile, and is not loaded (see above).
-      - name: Embedding model loads offline from the image
+      # The model must be baked into the runtime image, not left in the builder
+      # stage, and must give the vectors the existing stores were built with.
+      # amd64 only: the arm64 image is the same Dockerfile, and is not loaded
+      # (see above).
+      - name: Embedding model in the image gives the reference vectors
         if: steps.gate.outputs.build == 'true' && matrix.platform == 'linux/amd64'
         run: |
-          docker run --rm --network none -e HF_HUB_OFFLINE=1 \
+          docker run --rm --network none \
+            -v "$PWD/tests/fixtures/embedding:/reference:ro" \
             "sme-chatbot:ci-${{ github.event.pull_request.number || github.sha }}" \
-            python -c "from sentence_transformers import SentenceTransformer as S; print(S('paraphrase-multilingual-MiniLM-L12-v2').encode(['smoke']).shape)"
+            python /reference/check_reference.py

@@ -7,7 +7,7 @@ entry point (``main``) against:
   fixture files committed to the repo, no network),
 - a fake ``DocSvcClient`` that copies the fixture PDF instead of hitting the
   real DocumentService,
-- a fake ``SentenceTransformer`` that returns fixed-size vectors instead of
+- a fake embedding model that returns fixed-size vectors instead of
   downloading the real embedding model,
 - a tmp-dir ChromaDB ``PersistentClient``.
 
@@ -27,6 +27,7 @@ import chromadb
 import pymupdf
 import pytest
 
+from sme_chatbot import local_models
 from sme_chatbot.clients.docsvc import DocSvcError, DocSvcNotFound, DocSvcNotReady
 from sme_chatbot.core.events import RequestIdentity
 from sme_chatbot.ingestion import ingest_docsvc as mod
@@ -54,7 +55,7 @@ def fixture_pdf(tmp_path) -> Path:
 
 
 class _FakeVector:
-    """Stand-in for a numpy row returned by ``SentenceTransformer.encode()``."""
+    """Stand-in for a numpy row returned by ``Embedder.encode()``."""
 
     def __init__(self, dim: int = 8):
         self._dim = dim
@@ -63,17 +64,14 @@ class _FakeVector:
         return [0.1] * self._dim
 
 
-class _FakeSentenceTransformer:
-    """Drop-in replacement for ``sentence_transformers.SentenceTransformer``.
+class _FakeEmbedder:
+    """Drop-in replacement for ``local_models.Embedder``.
 
     Never touches the network / downloads a model; returns fixed-size fake
     embedding vectors so the ingestion pipeline can run end-to-end offline.
     """
 
-    def __init__(self, *args, **kwargs):
-        pass
-
-    def encode(self, texts, batch_size=32, **kwargs):
+    def encode(self, texts, batch_size=32):
         return [_FakeVector() for _ in texts]
 
 
@@ -117,11 +115,8 @@ class FakeDocSvcClient:
 
 @pytest.fixture(autouse=True)
 def _patch_embedding_model(monkeypatch):
-    """Ensure no real SentenceTransformer / model download is ever touched,
-    and reset the module-level lazy singleton before each test."""
-    monkeypatch.setattr("sentence_transformers.SentenceTransformer", _FakeSentenceTransformer)
-    monkeypatch.setattr(mod, "_embedding_model", None)
-    yield
+    """No test here loads the real model."""
+    monkeypatch.setattr(local_models, "_embedder", _FakeEmbedder())
 
 
 @pytest.fixture
@@ -824,6 +819,14 @@ def test_cli_real_run_adds_chunks_and_second_run_adds_zero(cli_env):
     assert len(cli_env.fake_client.download_calls) == 1, "idempotent skip must not re-download"
     collection = chroma.get_or_create_collection(mod.COLLECTION_NAME)
     assert collection.count() == size_after_first_run
+
+
+def test_cli_without_the_model_stops_before_any_download(cli_env, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(local_models, "_embedder", None)
+    monkeypatch.setattr(mod.config, "EMBEDDING_MODEL_DIR", str(tmp_path / "no_model"))
+    assert mod.main([]) == 2
+    assert "Run sme-fetch-model" in capsys.readouterr().err
+    assert cli_env.fake_client.download_calls == []
 
 
 def test_cli_backfill_tags_patches_existing_chunks(tmp_path, monkeypatch, fixture_pdf):

@@ -23,20 +23,21 @@ sme-chatbot-eval-retrieval = "sme_chatbot.eval.retrieval:main"
 sme-chatbot-eval-trend = "sme_chatbot.eval.trend:main"
 sme-ingest-docsvc = "sme_chatbot.ingestion.ingest_docsvc:main"
 sme-ingest-s3 = "sme_chatbot.ingestion.ingest_s3:main"
+sme-fetch-model = "sme_chatbot.fetch_model:main"
 
 # One group per role, so that each can be installed without the others' packages:
 #   uv sync --no-default-groups --group backend
 # A plain `uv sync` installs them all (default-groups below).
 # tests/unit/test_role_dependencies.py keeps them apart.
 [dependency-groups]
-# Vector stores and embeddings: shared by the backend and the ingestors.
+# Vector stores and the models that run locally (local_models.py, fetch_model.py):
+# shared by the backend and the ingestors.
 retrieval = [
     "chromadb>=1.0.0",
-    "sentence-transformers>=3.0.0",
-    # Pinned as a direct dependency (transitively required by
-    # sentence-transformers) solely so `[tool.uv.sources]` below can redirect
-    # it to the CPU-only wheel index — see the comment there.
-    "torch>=2.0",
+    "huggingface-hub>=1.0",
+    "numpy>=2",
+    "onnxruntime>=1.26",
+    "tokenizers>=0.22",
 ]
 # sme-chatbot-api, and the eval CLIs.
 backend = [
@@ -109,18 +110,3 @@ default-groups = "all"
 # uses it; the stores here are local directories. The marker is never true, so
 # the package is left out of the lock.
 override-dependencies = ["kubernetes; python_version < '3'"]
-
-# CPU-only PyTorch: sentence-transformers pulls in torch transitively (for the
-# embedding model used by cdo_rag/manuals_rag/docsvc_rag). The default PyPI
-# Linux wheel bundles CUDA runtime libraries (~2 GB of nvidia-* packages) that
-# this project never uses — inference-only, no GPU. Point torch at the
-# official CPU-only wheel index so `uv sync`/`uv lock` (and the Docker image
-# built from it) stay small. See:
-# https://docs.astral.sh/uv/guides/integration/pytorch/#configuring-cpu-only-pytorch
-[tool.uv.sources]
-torch = [{ index = "pytorch-cpu" }]
-
-[[tool.uv.index]]
-name = "pytorch-cpu"
-url = "https://download.pytorch.org/whl/cpu"
-explicit = true

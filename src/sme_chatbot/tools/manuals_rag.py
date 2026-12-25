@@ -13,18 +13,17 @@ import threading
 from pathlib import Path
 
 from sme_chatbot import config
-from sme_chatbot.index_params import EMBEDDING_MODEL
+from sme_chatbot.local_models import ModelNotFound, get_embedder
 
 logger = logging.getLogger(__name__)
 
 CHROMA_DIR = Path(config.CHROMA_MANUALS_DIR)
 COLLECTION_NAME = config.CHROMA_MANUALS_COLLECTION
 
-# Loaded lazily on first query so importing the module stays cheap.
+# Loaded lazily on first query (the model is the process's shared one), so importing the module stays cheap.
 _model = None
 _collection = None
 _load_lock = threading.Lock()
-_encode_lock = threading.Lock()
 
 
 def _ensure_loaded() -> str | None:
@@ -32,7 +31,7 @@ def _ensure_loaded() -> str | None:
     on failure, or None on success.
 
     Thread-safe: concurrent first calls (FastAPI's worker threads, the startup
-    warm-up) wait for one load instead of each loading the model. The
+    warm-up) wait for one load instead of each starting one. The
     collection is opened before the model, so a missing collection costs no
     model load, and ``_collection`` is published last, so the lock-free fast
     path below never sees it without ``_model``.
@@ -50,7 +49,6 @@ def _ensure_loaded() -> str | None:
 
         try:
             import chromadb
-            from sentence_transformers import SentenceTransformer
         except ImportError as exc:  # pragma: no cover - dependency guard
             return f"Semantic search unavailable: {exc}"
 
@@ -59,20 +57,16 @@ def _ensure_loaded() -> str | None:
             collection = chroma.get_collection(COLLECTION_NAME)
         except Exception:  # broad on purpose: chroma raises a bare error if missing
             return f"Collection {COLLECTION_NAME!r} not found. Run ingest_sample_manuals.py first."
-        if _model is None:
-            logger.info("Loading embedding model %s", EMBEDDING_MODEL)
-            _model = SentenceTransformer(EMBEDDING_MODEL)
+        try:
+            _model = get_embedder()
+        except ModelNotFound as exc:
+            return str(exc)
         _collection = collection
     return None
 
 
 def _embed(text: str) -> list[float]:
-    """Embed one query. Serialized: the module's one model is shared by every thread that
-    searches (concurrent requests, and the concurrent tool calls of one round), and its
-    HF fast tokenizer is not safe to call from two threads at once."""
-    with _encode_lock:
-        vector = _model.encode([text])[0]
-    return vector.tolist()
+    return _model.encode([text])[0].tolist()
 
 
 def search_manuals(query: str, n_results: int = 5) -> dict:

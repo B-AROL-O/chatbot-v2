@@ -15,10 +15,9 @@ import chromadb
 import pymupdf
 import pytest
 
-from sme_chatbot import config
+from sme_chatbot import config, local_models
 from sme_chatbot.clients.s3 import S3AccessError, S3Head, S3Object, S3ObjectChanged
 from sme_chatbot.core.events import RequestIdentity
-from sme_chatbot.ingestion import ingest_docsvc
 from sme_chatbot.ingestion import ingest_s3 as mod
 from sme_chatbot.tools.access_filter import build_where
 from sme_chatbot.tools.lexical_index import LexicalIndex
@@ -43,11 +42,8 @@ class _FakeVector:
         return [0.1] * 8
 
 
-class _FakeSentenceTransformer:
-    def __init__(self, *args, **kwargs):
-        pass
-
-    def encode(self, texts, batch_size=32, **kwargs):
+class _FakeEmbedder:
+    def encode(self, texts, batch_size=32):
         return [_FakeVector() for _ in texts]
 
 
@@ -101,8 +97,7 @@ class FakeS3Source:
 
 @pytest.fixture(autouse=True)
 def _fake_embeddings(monkeypatch):
-    monkeypatch.setattr("sentence_transformers.SentenceTransformer", _FakeSentenceTransformer)
-    monkeypatch.setattr(ingest_docsvc, "_embedding_model", None)
+    monkeypatch.setattr(local_models, "_embedder", _FakeEmbedder())
 
 
 @pytest.fixture
@@ -420,6 +415,16 @@ def test_missing_settings_exit_2_before_opening_the_store(monkeypatch, tmp_path,
     assert mod.main([]) == 2
     assert "S3_SECRET_ACCESS_KEY" in capsys.readouterr().err
     assert not (tmp_path / "store").exists()
+
+
+def test_a_missing_model_stops_the_run_before_any_download(cli, bucket, monkeypatch, tmp_path, capsys):
+    bucket.put("manual/1/A.pdf", make_pdf("alpha "))
+    monkeypatch.setattr(local_models, "_embedder", None)
+    monkeypatch.setattr(config, "EMBEDDING_MODEL_DIR", str(tmp_path / "no_model"))
+    assert mod.main([]) == 2
+    assert "Run sme-fetch-model" in capsys.readouterr().err
+    assert bucket.downloads == []
+    assert mod.main(["--dry-run"]) == 0  # needs no model
 
 
 def test_prune_with_limit_is_refused(cli, capsys):

@@ -9,6 +9,8 @@ neither may pull in the other's dependencies.
 """
 
 EMBEDDING_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"
+# Commit of huggingface.co/sentence-transformers/<EMBEDDING_MODEL> its files come from.
+EMBEDDING_REVISION = "e8f8c211226b894fcb81acc59f3b34ba3efd5f42"
 
 # Sliding window, in characters.
 CHUNK_SIZE = 1000

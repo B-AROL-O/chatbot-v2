@@ -26,6 +26,8 @@ See `docs/specs/2026-07-02-backend-split-and-docsvc-ingestion-plan.md` for the i
 src/sme_chatbot/
 ├── config.py               ← env-driven settings (single source of truth, see .env.example)
 ├── index_params.py         ← embedding model and chunk sizes, shared by ingestion and search
+├── local_models.py         ← embedding model (one per process) and reranker, on ONNX Runtime
+├── fetch_model.py          ← sme-fetch-model: downloads the embedding model
 ├── api/
 │   ├── main.py             ← FastAPI app: GET /health, GET /config, POST /chat/message (SSE)
 │   ├── auth.py             ← get_identity(): AUTH_MODE=dev|jwt → RequestIdentity
@@ -104,7 +106,9 @@ Runtime — answering a chat message
 | `src/sme_chatbot/core/llm_api.py` | `LLM_API` switch: `chat_completions` (default) or `responses`. Adapts the `/v1/responses` stream into chat-completions-shaped chunks so `stream_chat`'s loop is the same on both |
 | `src/sme_chatbot/core/domains.py` | `DomainConfig` registry — system prompt + tool definitions per domain (`sample_cdo`, `sample_manuals`, `documents`) |
 | `src/sme_chatbot/config.py` | Single source of truth for env vars — mirrors `.env.example` |
-| `src/sme_chatbot/index_params.py` | Embedding model name, chunk size and overlap: what ingestion and search must agree on. Imports nothing, so neither side pulls in the other |
+| `src/sme_chatbot/local_models.py` | `get_embedder()`: the process's one embedding model, for the search tools and the ingestors. `Reranker`: the optional cross-encoder. Both on ONNX Runtime; calls are serialized. The vectors must keep matching `tests/fixtures/embedding/reference.json`, or every store needs reindexing. See ADR-0007 |
+| `src/sme_chatbot/fetch_model.py` | CLI `sme-fetch-model`: embedding model from a pinned Hugging Face commit, checked by SHA-256, weights split into their own file, into `EMBEDDING_MODEL_DIR`. The Docker build runs it |
+| `src/sme_chatbot/index_params.py` | Embedding model name and version, chunk size and overlap: what ingestion and search must agree on. Imports nothing, so neither side pulls in the other |
 | `frontends/gradio_app.py` | Thin Gradio HTTP/SSE client of the backend — no imports from `sme_chatbot`, HTTP only. Its `Content-Security-Policy` keeps an answer from loading images or media from other servers: launch it through `launch_options()` |
 | `src/sme_chatbot/tools/cdo_sql.py` | Read-only SQL executor: sanitizes input (only `SELECT`/`WITH`, blocks writes), opens SQLite in read-only mode, caps at 200 rows; stops a query after `MAX_QUERY_SECONDS` and limits value and result size (ADR-0002) |
 | `src/sme_chatbot/tools/cdo_rag.py` | Chroma semantic search: lazy-loaded embedding model + persistent collection |
@@ -185,6 +189,7 @@ docker compose up
 
 ```bash
 uv sync
+uv run sme-fetch-model               # embedding model -> data/models/ (once)
 uv run python -m db.init_db          # create DB schema
 uv run python -m db.etl              # load data (requires Excel files in data/input/CDO/)
 uv run python ingest_sample_cdo.py       # populate the CDO vector store
@@ -262,7 +267,7 @@ See `TODO.md`:
 
 ## Coding Patterns to Follow
 
-1. **Lazy loading** — Embedding models and Chroma clients are loaded on first tool call, not at import time (`_ensure_loaded()` pattern in `cdo_rag.py`). The FastAPI app follows the same rule: the OpenAI client in `api/main.py` is a lazily-constructed module-level singleton, never built at import time. Keep this for fast imports.
+1. **Lazy loading** — The embedding model (`local_models.get_embedder()`) and Chroma clients are loaded on first tool call, not at import time (`_ensure_loaded()` pattern in `cdo_rag.py`). The FastAPI app follows the same rule: the OpenAI client in `api/main.py` is a lazily-constructed module-level singleton, never built at import time. Keep this for fast imports.
    The opt-in startup warm-up (`RETRIEVAL_WARMUP`, `tools/warmup.py`) runs after import,
    in a background thread, and goes through the same locked `_ensure_loaded()`.
 
@@ -280,6 +285,7 @@ See `TODO.md`:
    - `data/chroma_cdo_db/` — Chroma vector store (CDO domain)
    - `data/chroma_manuals_db/` — Chroma vector store (manuals domain)
    - `data/chroma_docsvc_db/` — Chroma vector store (documents domain, from DocumentService)
+   - `data/models/` — embedding model (`sme-fetch-model`), and a reranker if you download one
    - `data/input/CDO/` — Source Excel files for ETL
    - `data/eval/` — checkout of the private eval repo (golden sets in `datasets/`, run records in `results/`)
 

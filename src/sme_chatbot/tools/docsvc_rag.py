@@ -28,7 +28,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from sme_chatbot import config
-from sme_chatbot.index_params import CHUNK_OVERLAP, EMBEDDING_MODEL
+from sme_chatbot.index_params import CHUNK_OVERLAP
+from sme_chatbot.local_models import ModelNotFound, Reranker, get_embedder
 from sme_chatbot.tools.access_filter import build_where
 
 if TYPE_CHECKING:
@@ -46,11 +47,10 @@ logger = logging.getLogger(__name__)
 CHROMA_DIR = Path(config.CHROMA_DOCSVC_DIR)
 COLLECTION_NAME = config.CHROMA_DOCSVC_COLLECTION
 
-# Loaded lazily on first query so importing the module stays cheap.
+# Loaded lazily on first query (the model is the process's shared one), so importing the module stays cheap.
 _model = None
 _collection = None
 _load_lock = threading.Lock()
-_encode_lock = threading.Lock()
 
 
 def _ensure_loaded() -> str | None:
@@ -58,7 +58,7 @@ def _ensure_loaded() -> str | None:
     on failure, or None on success.
 
     Thread-safe: concurrent first calls (FastAPI's worker threads, the startup
-    warm-up) wait for one load instead of each loading the model. The
+    warm-up) wait for one load instead of each starting one. The
     collection is opened before the model, so a missing collection costs no
     model load, and ``_collection`` is published last, so the lock-free fast
     path below never sees it without ``_model``.
@@ -76,7 +76,6 @@ def _ensure_loaded() -> str | None:
 
         try:
             import chromadb
-            from sentence_transformers import SentenceTransformer
         except ImportError as exc:  # pragma: no cover - dependency guard
             return f"Semantic search unavailable: {exc}"
 
@@ -85,20 +84,16 @@ def _ensure_loaded() -> str | None:
             collection = chroma.get_collection(COLLECTION_NAME)
         except Exception:  # broad on purpose: chroma raises a bare error if missing
             return f"Collection {COLLECTION_NAME!r} not found. Run ingestion (sme-ingest-docsvc) first."
-        if _model is None:
-            logger.info("Loading embedding model %s", EMBEDDING_MODEL)
-            _model = SentenceTransformer(EMBEDDING_MODEL)
+        try:
+            _model = get_embedder()
+        except ModelNotFound as exc:
+            return str(exc)
         _collection = collection
     return None
 
 
 def _embed(text: str) -> list[float]:
-    """Embed one query. Serialized: the module's one model is shared by every thread that
-    searches (concurrent requests, and the concurrent tool calls of one round), and its
-    HF fast tokenizer is not safe to call from two threads at once."""
-    with _encode_lock:
-        vector = _model.encode([text])[0]
-    return vector.tolist()
+    return _model.encode([text])[0].tolist()
 
 
 # --- Startup warm-up --------------------------------------------
@@ -268,34 +263,16 @@ def _fuse(
 
 # --- Optional cross-encoder reranker (RERANKER_MODEL) ------------------------
 
-# Tokens of query + chunk the cross-encoder reads; longer pairs are truncated.
-_RERANK_MAX_TOKENS = 512
-_RERANK_BATCH = 16
-
 # `False` = could not be loaded (don't retry on every search); `None` = not loaded yet.
 _reranker = None
 # Held for the whole load, download included. Searches never wait for it.
 _reranker_load_lock = threading.Lock()
-_rerank_lock = threading.Lock()
 
 
 def _open_reranker():
     """The ``RERANKER_MODEL`` cross-encoder, or ``False`` (with a warning) when it can't be used."""
     try:
-        from sentence_transformers import CrossEncoder
-        from transformers import AutoConfig
-
-        # CrossEncoder also loads an embedding model, with a randomly initialized
-        # scoring layer. Checked on the config, before any weights are downloaded.
-        model_config = AutoConfig.from_pretrained(config.RERANKER_MODEL)
-        architectures = model_config.architectures or []
-        if model_config.num_labels != 1 or not any(a.endswith("ForSequenceClassification") for a in architectures):
-            raise ValueError(
-                f"not a reranker: architectures={architectures}, num_labels={model_config.num_labels} "
-                "(expected a sequence-classification model with one label)"
-            )
-        logger.info("Loading reranker %s", config.RERANKER_MODEL)
-        return CrossEncoder(config.RERANKER_MODEL, max_length=_RERANK_MAX_TOKENS)
+        return Reranker.load(config.RERANKER_MODEL)
     except Exception:  # broad on purpose: search works without a reranker
         logger.warning(
             "Reranker %s could not be loaded; search results are not reranked.", config.RERANKER_MODEL, exc_info=True
@@ -361,10 +338,7 @@ def _rerank(
     if reranker is None:
         return hits
     try:
-        with _rerank_lock:  # one shared model, as in _embed
-            scores = reranker.predict(
-                [(query, hit[1]) for hit in hits], batch_size=_RERANK_BATCH, show_progress_bar=False
-            )
+        scores = reranker.predict([(query, hit[1]) for hit in hits])
         return _blend(hits, [float(score) for score in scores])
     except Exception:  # broad on purpose: a failed rerank must not fail the search
         logger.warning("Reranking failed; keeping the retrievers' order.", exc_info=True)

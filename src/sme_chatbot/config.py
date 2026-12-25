@@ -19,6 +19,8 @@ import re
 
 from dotenv import load_dotenv
 
+from sme_chatbot.index_params import EMBEDDING_MODEL
+
 # Load .env (if present) before reading any variable below. Safe to call
 # repeatedly / when no .env file exists (no-op).
 load_dotenv()
@@ -165,6 +167,11 @@ def check_auth_settings(auth_mode: str, tenant_id: str, audience: str, required_
         raise ValueError(f"JWT_REQUIRED_ROLE={required_role!r} is a placeholder: set the app role's value, or leave it empty")
 
 
+# --- Embedding model -------------------------------------------------------
+
+# Directory of the embedding model's files, written by sme-fetch-model.
+EMBEDDING_MODEL_DIR = os.environ.get("EMBEDDING_MODEL_DIR", "").strip() or f"data/models/{EMBEDDING_MODEL}"
+
 # --- ChromaDB collections --------------------------------------------------
 
 CHROMA_CDO_DIR = os.environ.get("CHROMA_CDO_DIR", "data/chroma_cdo_db")
@@ -206,8 +213,9 @@ LEXICAL_INDEX_PATH = os.environ.get("LEXICAL_INDEX_PATH", "").strip() or os.path
     CHROMA_DOCSVC_DIR, "lexical_fts.sqlite3"
 )
 
-# Cross-encoder that reranks the search candidates: a Hugging Face model id or a local
-# directory, e.g. "BAAI/bge-reranker-v2-m3". Empty (the default) = no reranking.
+# Cross-encoder that reranks the search candidates, in ONNX format: a Hugging Face model id
+# or a local directory, e.g. "onnx-community/bge-reranker-v2-m3-ONNX". Empty (the default) =
+# no reranking.
 # Its order is blended with the retrievers' order, it does not replace it. It scores up to
 # 40 candidates per search, which takes seconds on a CPU.
 RERANKER_MODEL = os.environ.get("RERANKER_MODEL", "").strip()
