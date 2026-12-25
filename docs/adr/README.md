@@ -37,3 +37,4 @@ sign it deserves one.
 | [0004](0004-pluggable-chunking-and-embeddings-recorded-in-the-index.md) | Chunking and embedding are pluggable; each index records the configuration it was built with |
 | [0005](0005-litellm-as-optional-llm-backend.md) | LiteLLM is an optional in-process LLM backend behind `llm_api.py`; the OpenAI client stays the default |
 | [0006](0006-s3-compatible-object-store-as-a-second-documents-source.md) | An S3-compatible bucket is a second source of the documents domain, in the same collection; deleted objects go only with `--prune` |
+| [0007](0007-local-models-run-on-onnx-runtime.md) | The embedding model and the reranker run on ONNX Runtime, not PyTorch; same model, same vectors |

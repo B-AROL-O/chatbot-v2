@@ -251,6 +251,8 @@ seconds rather than a full run, rank the gold page directly:
 uv run sme-chatbot-eval-retrieval --dataset data/eval/datasets/<set>-domande.csv
 ```
 
+It needs the embedding model: run `uv run sme-fetch-model` once.
+
 It runs in-process against the local `CHROMA_DOCSVC_DIR` (and its lexical
 index, if built). It sends each question verbatim, scoped to the item's
 matricola, and prints the rank of the first result from the gold document

@@ -23,11 +23,10 @@ Frozen contracts this module implements exactly:
   in minutes (download immediately, right before parsing); be conservative
   against shared dev data (hence ``--limit``/``--dry-run``).
 
-Note: heavy dependencies (``chromadb``, ``sentence_transformers``,
-``pymupdf4llm``, ``docx``) are imported at module level (matching
-``ingest_sample_manuals.py``'s style) but the *embedding model itself* is
-lazy-loaded on first use (``_get_embedding_model()``) and no ChromaDB client
-is constructed at import time — so ``import sme_chatbot.ingestion.ingest_docsvc``
+Note: heavy dependencies (``chromadb``, ``pymupdf4llm``, ``docx``) are imported
+at module level (matching ``ingest_sample_manuals.py``'s style) but the
+*embedding model itself* is loaded by a run (``local_models.get_embedder``)
+and no ChromaDB client is constructed at import time — so ``import sme_chatbot.ingestion.ingest_docsvc``
 stays fast and network-free.
 """
 
@@ -47,8 +46,9 @@ import pymupdf4llm
 
 from sme_chatbot import config
 from sme_chatbot.clients.docsvc import DocSvcAuthError, DocSvcClient, DocSvcError, DocSvcNotFound, DocSvcNotReady
-from sme_chatbot.index_params import CHUNK_OVERLAP, CHUNK_SIZE, EMBEDDING_MODEL
+from sme_chatbot.index_params import CHUNK_OVERLAP, CHUNK_SIZE
 from sme_chatbot.ingestion import pipeline
+from sme_chatbot.local_models import ModelNotFound, get_embedder
 
 logger = logging.getLogger(__name__)
 
@@ -175,22 +175,6 @@ def extract_pages(path: Path) -> list[tuple[int, str]]:
         return _extract_doc_pages(path)
     logger.warning("Skipping %s: unsupported file type %r", path.name, suffix)
     return []
-
-
-# ---------------------------------------------------------------------------
-# Lazy-loaded embedding model
-# ---------------------------------------------------------------------------
-_embedding_model = None
-
-
-def _get_embedding_model():
-    global _embedding_model
-    if _embedding_model is None:
-        from sentence_transformers import SentenceTransformer
-
-        logger.info("Loading embedding model %s", EMBEDDING_MODEL)
-        _embedding_model = SentenceTransformer(EMBEDDING_MODEL)
-    return _embedding_model
 
 
 # ---------------------------------------------------------------------------
@@ -507,7 +491,7 @@ def _process_document(
             ids=ids,
             documents=documents,
             metadatas=metadatas,
-            embedding_model=_get_embedding_model(),
+            embedding_model=get_embedder(),
             embed_batch_size=EMBED_BATCH_SIZE,
             add_batch_size=ADD_BATCH_SIZE,
         )
@@ -852,6 +836,13 @@ def main(argv: list[str] | None = None) -> int:
     except DocSvcAuthError:
         print(_MISSING_CREDS_GUIDANCE, file=sys.stderr)
         return 2
+
+    if not args.backfill_tags and not args.dry_run:
+        try:
+            get_embedder()  # now, not after downloading and parsing the first document
+        except ModelNotFound as exc:
+            print(exc, file=sys.stderr)
+            return 2
 
     chroma_dir = Path(config.CHROMA_DOCSVC_DIR)
     chroma_dir.mkdir(parents=True, exist_ok=True)

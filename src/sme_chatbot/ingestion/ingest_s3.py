@@ -55,6 +55,7 @@ from sme_chatbot.clients.s3 import (
     S3Source,
 )
 from sme_chatbot.ingestion import ingest_docsvc, pipeline
+from sme_chatbot.local_models import ModelNotFound, get_embedder
 
 logger = logging.getLogger(__name__)
 
@@ -347,7 +348,7 @@ def process_object(obj: S3Object, *, source: S3Source, collection, options: RunO
             ids=ids,
             documents=documents,
             metadatas=metadatas,
-            embedding_model=ingest_docsvc._get_embedding_model(),
+            embedding_model=get_embedder(),
             embed_batch_size=EMBED_BATCH_SIZE,
             add_batch_size=ADD_BATCH_SIZE,
         )
@@ -465,6 +466,12 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    if not args.dry_run:
+        try:
+            get_embedder()  # now, not after downloading and parsing the first object
+        except ModelNotFound as exc:
+            print(exc, file=sys.stderr)
+            return 2
 
     options = RunOptions(
         bucket=settings.bucket,

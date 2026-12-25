@@ -25,7 +25,6 @@ import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -144,7 +143,7 @@ _CHUNKS = [
 def _seed_and_patch(module, monkeypatch, chunks=_CHUNKS):
     """Seed the tmp Chroma collection and wire the module's lazy-loaded
     globals directly to the fake model + collection (bypassing
-    ``_ensure_loaded``'s real SentenceTransformer/model-download path)."""
+    ``_ensure_loaded``'s real model)."""
     import chromadb
 
     chroma_dir = module.CHROMA_DIR
@@ -974,18 +973,16 @@ def test_resolve_serial_looks_up_a_bounded_number_of_candidates(docsvc_rag_modul
 
 
 @pytest.fixture()
-def counted_model_loads(monkeypatch):
-    """Replace ``SentenceTransformer`` with a slow fake that counts its loads."""
-    import sentence_transformers
+def counted_model_loads(docsvc_rag_module, monkeypatch):
+    """Replace ``get_embedder`` with a slow fake that counts its calls."""
+    loads: list[int] = []
 
-    loads: list[str] = []
+    def _get_embedder():
+        loads.append(1)
+        time.sleep(0.2)  # wide window for a second thread to race in
+        return _FakeModel()
 
-    class _CountingModel(_FakeModel):
-        def __init__(self, name):
-            loads.append(name)
-            time.sleep(0.2)  # wide window for a second thread to race in
-
-    monkeypatch.setattr(sentence_transformers, "SentenceTransformer", _CountingModel)
+    monkeypatch.setattr(docsvc_rag_module, "get_embedder", _get_embedder)
     return loads
 
 
@@ -1001,6 +998,18 @@ def test_missing_collection_never_loads_the_model(docsvc_rag_module, counted_mod
     assert counted_model_loads == []
 
 
+def test_a_missing_model_is_reported_and_tried_again(docsvc_rag_module, monkeypatch, tmp_path):
+    from sme_chatbot import local_models
+
+    _seed_collection(docsvc_rag_module.CHROMA_DIR, _CHUNKS)
+    monkeypatch.setattr(local_models, "_embedder", None)
+    monkeypatch.setattr(docsvc_rag_module.config, "EMBEDDING_MODEL_DIR", str(tmp_path / "no_model"))
+    assert "Run sme-fetch-model" in docsvc_rag_module.search_documents("head unit")["error"]
+
+    monkeypatch.setattr(local_models, "_embedder", _FakeModel())
+    assert docsvc_rag_module.search_documents("head unit")["results"]
+
+
 def test_concurrent_first_calls_load_the_model_once(docsvc_rag_module, counted_model_loads):
     _seed_collection(docsvc_rag_module.CHROMA_DIR, _CHUNKS)
 
@@ -1008,7 +1017,7 @@ def test_concurrent_first_calls_load_the_model_once(docsvc_rag_module, counted_m
         errors = list(pool.map(lambda _: docsvc_rag_module._ensure_loaded(), range(4)))
 
     assert errors == [None] * 4
-    assert counted_model_loads == [docsvc_rag_module.EMBEDDING_MODEL]
+    assert counted_model_loads == [1]
 
 
 def test_warm_up_loads_the_store_and_reads_its_files(docsvc_rag_module, counted_model_loads, monkeypatch):
@@ -1019,7 +1028,7 @@ def test_warm_up_loads_the_store_and_reads_its_files(docsvc_rag_module, counted_
     docsvc_rag_module.warm_up(read_files=True)
 
     assert docsvc_rag_module._collection is not None
-    assert counted_model_loads == [docsvc_rag_module.EMBEDDING_MODEL]
+    assert counted_model_loads == [1]
     assert any(p.name == "chroma.sqlite3" for p in read)
 
 
@@ -1123,16 +1132,13 @@ def test_a_failing_reranker_keeps_the_retrievers_order(docsvc_rag_module, monkey
 
 
 def test_a_reranker_that_cannot_load_is_tried_once(docsvc_rag_module, monkeypatch, caplog):
-    import sentence_transformers
-
-    _fake_model_config(monkeypatch)
     loads = []
 
-    def _missing(name, **_):
+    def _missing(name):
         loads.append(name)
         raise OSError("no such model")
 
-    monkeypatch.setattr(sentence_transformers, "CrossEncoder", _missing)
+    monkeypatch.setattr(docsvc_rag_module.Reranker, "load", _missing)
     monkeypatch.setattr(docsvc_rag_module.config, "RERANKER_MODEL", "some/reranker")
     hits = _hits("a", "b")
 
@@ -1143,36 +1149,11 @@ def test_a_reranker_that_cannot_load_is_tried_once(docsvc_rag_module, monkeypatc
     assert "could not be loaded" in caplog.text
 
 
-def _fake_model_config(monkeypatch, architecture="XLMRobertaForSequenceClassification", num_labels=1):
-    import transformers
-
-    model_config = SimpleNamespace(architectures=[architecture], num_labels=num_labels)
-    monkeypatch.setattr(transformers.AutoConfig, "from_pretrained", lambda name: model_config)
-
-
-@pytest.mark.parametrize(
-    ("architecture", "num_labels"), [("BertModel", 1), ("BertForSequenceClassification", 3)]
-)
-def test_a_model_that_is_not_a_reranker_is_refused(docsvc_rag_module, monkeypatch, caplog, architecture, num_labels):
-    """An embedding model loads as a CrossEncoder too, and scores at random."""
-    import sentence_transformers
-
-    _fake_model_config(monkeypatch, architecture, num_labels)
-    monkeypatch.setattr(sentence_transformers, "CrossEncoder", lambda *a, **k: pytest.fail("weights were loaded"))
-    monkeypatch.setattr(docsvc_rag_module.config, "RERANKER_MODEL", "some/model")
-
-    assert docsvc_rag_module._get_reranker(wait=True) is None
-    assert "not a reranker" in caplog.text
-
-
-def test_a_real_reranker_config_is_accepted(docsvc_rag_module, monkeypatch):
-    import sentence_transformers
-
-    _fake_model_config(monkeypatch)
-    monkeypatch.setattr(sentence_transformers, "CrossEncoder", lambda *a, **k: "loaded")
+def test_the_configured_reranker_is_loaded(docsvc_rag_module, monkeypatch):
+    monkeypatch.setattr(docsvc_rag_module.Reranker, "load", lambda name: f"loaded {name}")
     monkeypatch.setattr(docsvc_rag_module.config, "RERANKER_MODEL", "some/reranker")
 
-    assert docsvc_rag_module._get_reranker(wait=True) == "loaded"
+    assert docsvc_rag_module._get_reranker(wait=True) == "loaded some/reranker"
     assert docsvc_rag_module.reranker_status() == "ready"
 
 

@@ -1,10 +1,7 @@
 # Multi-stage, uv-based, CPU-only image for the FastAPI backend
 # (src/sme_chatbot/api) — entry point `sme-chatbot-api` on port 8000.
 #
-# CPU-only: pyproject.toml pins `torch` to the official PyTorch CPU wheel
-# index (see the [tool.uv.sources] comment there), so `uv sync --frozen`
-# never pulls the CUDA runtime (~2 GB of nvidia-*/cuda-* packages) — this
-# service only runs embedding *inference*, never GPU training.
+# CPU-only: the embedding model runs on ONNX Runtime (src/sme_chatbot/local_models.py).
 #
 # The legacy Gradio launchers (chatbot_core.py / chatbot_cdo.py /
 # chatbot_manuals.py) that this image used to serve are gone; the Gradio
@@ -23,12 +20,9 @@ COPY --from=ghcr.io/astral-sh/uv:0.11.26@sha256:3d868e555f8f1dbc324afa005066cd11
 
 WORKDIR /app
 
-# HF_HOME lives under /app (not /root/.cache) so the model downloaded below
-# can be copied into the runtime stage and is readable by its non-root user.
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
-    UV_PYTHON_DOWNLOADS=never \
-    HF_HOME=/app/.cache/huggingface
+    UV_PYTHON_DOWNLOADS=never
 
 # Install dependencies first (cached across source-only changes), then the
 # project itself in a second layer.
@@ -38,16 +32,14 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY src/ src/
 RUN uv sync --frozen --no-dev
 
-# Pre-download the multilingual embedding model (~400 MB CPU weights) so it
-# is baked into the image and first request latency is low. HF_TOKEN is only
-# needed if the model is gated. Builder-stage only - the runtime stage below
-# copies the venv/src, never this ARG, so it never reaches the final image.
+# Download the multilingual embedding model (~480 MB), so it is baked into the
+# image. HF_TOKEN is only needed if Hugging Face asks for one, for example over
+# its rate limit. Builder-stage only - the runtime stage below copies the
+# venv/src/models, never this ARG, so it never reaches the final image.
 # --no-sync: a plain `uv run` would install the dev group into the venv.
 # hadolint ignore=DL3064
 ARG HF_TOKEN=""
-RUN HF_TOKEN="${HF_TOKEN}" uv run --no-sync python -c \
-    "from sentence_transformers import SentenceTransformer; \
-     SentenceTransformer('paraphrase-multilingual-MiniLM-L12-v2')"
+RUN HF_TOKEN="${HF_TOKEN}" uv run --no-sync sme-fetch-model --directory /app/models/embedding
 
 # ---- runtime -----------------------------------------------------------
 FROM python:3.14-slim AS runtime
@@ -74,16 +66,15 @@ WORKDIR /app
 # ships in the final image.
 COPY --from=builder --chown=app:app /app/.venv /app/.venv
 COPY --from=builder --chown=app:app /app/src /app/src
-COPY --from=builder --chown=app:app /app/.cache /app/.cache
+COPY --from=builder --chown=app:app /app/models /app/models
 COPY --from=builder --chown=app:app /app/pyproject.toml /app/uv.lock ./
 COPY --chown=app:app frontends/ frontends/
 
-# HF_HUB_OFFLINE: the model is baked in above, so loading it needs no network.
-# Without it, every load still asks huggingface.co for updates (about 35
-# requests at startup). Changing the embedding model therefore
-# needs a rebuild, which it does anyway to match the stored vectors.
+# EMBEDDING_MODEL_DIR: outside /app/data, which a volume hides.
+# HF_HUB_OFFLINE: nothing is downloaded at run time. A RERANKER_MODEL has to be a
+# local directory (docs/procedures/docker-deployment.md).
 ENV PATH="/app/.venv/bin:${PATH}" \
-    HF_HOME=/app/.cache/huggingface \
+    EMBEDDING_MODEL_DIR=/app/models/embedding \
     HF_HUB_OFFLINE=1
 
 # Set by the release workflow's `docker build --build-arg` (the release tag);

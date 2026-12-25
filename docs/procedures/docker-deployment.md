@@ -4,8 +4,7 @@ How to run the sme-chatbot stack as Docker containers using the
 `docker-compose.yml` at the project root.
 
 Both services share a single image built from the root `Dockerfile`
-(multi-stage, `uv`-based, CPU-only — see the Dockerfile header comment for
-why torch never pulls CUDA). `chatbot-api` runs the FastAPI backend
+(multi-stage, `uv`-based, CPU-only). `chatbot-api` runs the FastAPI backend
 (`sme-chatbot-api`); `chatbot-gradio` reuses the same image but overrides the
 command to run the thin Gradio HTTP/SSE client instead
 (`frontends/gradio_app.py`).
@@ -48,6 +47,10 @@ container or any Python ≥ 3.13 environment with `uv` — `requires-python` is
 `python:3.14-slim`):
 
 ```bash
+# Download the embedding model (about 480 MB) for the ingest scripts below;
+# the image has its own copy
+uv run sme-fetch-model
+
 # Build the SQLite database
 uv run python db/init_db.py
 uv run python db/etl.py
@@ -111,13 +114,14 @@ paths, Gradio frontend, DocumentService ingestion, logging).
 docker compose build
 ```
 
-The build pre-downloads the sentence-transformers embedding model
-(`paraphrase-multilingual-MiniLM-L12-v2`, ~400 MB CPU weights) into
-`/app/.cache/huggingface` (`HF_HOME`), so the first request doesn't have to
-fetch it.
+The build downloads the embedding model (`paraphrase-multilingual-MiniLM-L12-v2`,
+about 480 MB) from Hugging Face into `/app/models/embedding`
+(`EMBEDDING_MODEL_DIR`), at a pinned version and checked by SHA-256. It needs
+`huggingface.co` and the host that redirects large files to, such as
+`us.aws.cdn.hf.co`.
 
-If the model download requires a Hugging Face token, pass it as a build
-argument:
+Hugging Face limits downloads without a login. If the build hits that limit,
+pass a token as a build argument:
 
 ```bash
 docker compose build --build-arg HF_TOKEN=hf_xxx
@@ -211,20 +215,24 @@ the frontend needs another. Key ones (full reference: `.env.example`):
 | `CHATBOT_SHARE` | `true` also publishes the frontend on a public `gradio.live` link. The frontend refuses to start with it unless the login above is set. Default `false` |
 | `RETRIEVAL_WARMUP` | `off` (default), `on` or `full` — load the retrieval stores at startup instead of on the first request; see below |
 | `RERANKER_MODEL` | Empty (default) = off. A cross-encoder that reranks search candidates in the documents domain; see below |
-| `HF_TOKEN` | Hugging Face token (only needed if the embedding model is gated) |
+| `HF_TOKEN` | Hugging Face token. Not needed in a running container, which downloads nothing |
 | `LOG_LEVEL` | Python log level — `INFO` (default) or `DEBUG`. `DEBUG` also logs each user message, answer and tool call (search queries, SQL); `INFO` never does |
 | `OTEL_METRICS_ENABLED` / `OTEL_LOGS_ENABLED` | `false` (default). Export metrics / log records over OTLP; see [Exporting metrics and logs over OTLP](#exporting-metrics-and-logs-over-otlp) |
 | `OTEL_EXPORTER_OTLP_*`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_METRIC_EXPORT_INTERVAL` | The standard OpenTelemetry SDK settings (endpoint, protocol, headers, TLS, timeout); `.env.example` lists them |
 
 ### Reranking search results (`RERANKER_MODEL`)
 
-With a cross-encoder set, for example `BAAI/bge-reranker-v2-m3`, every
+With a cross-encoder set, for example `onnx-community/bge-reranker-v2-m3-ONNX`, every
 `search_documents` call scores its candidates (up to 40) against the query and
 blends that order with the retrievers' order (reciprocal rank fusion, equal
 weights). It only reorders candidates: the number of results and the access
 rules do not change.
 
-- **Speed.** `bge-reranker-v2-m3` took 5 to 6 s per search on 16 CPU threads.
+- **Format.** The model must have an ONNX file, `onnx/model.onnx` or
+  `model.onnx`. `BAAI/bge-reranker-v2-m3` has none:
+  `onnx-community/bge-reranker-v2-m3-ONNX` is the same model in that format.
+- **Speed.** `bge-reranker-v2-m3` took about 40 s per search on 4 CPU threads, and 5
+  to 6 s on 16 (measured on PyTorch, which was as fast as ONNX Runtime on 4).
   Searches are reranked one at a time, so concurrent requests queue. Measure it
   on your hardware before turning it on.
 - **The model is not in the image**, and the image runs with
@@ -232,10 +240,18 @@ rules do not change.
   (about 2.3 GB) under the mounted `data/` and set its path:
 
   ```bash
-  uvx --from huggingface_hub hf download BAAI/bge-reranker-v2-m3 \
+  uvx --from huggingface_hub hf download onnx-community/bge-reranker-v2-m3-ONNX \
+    config.json tokenizer.json onnx/model.onnx onnx/model.onnx_data \
     --local-dir data/models/bge-reranker-v2-m3
   # .env: RERANKER_MODEL=/app/data/models/bge-reranker-v2-m3
   ```
+
+- **A smaller, faster version.** The repository also has an 8-bit file,
+  `onnx/model_int8.onnx` (571 MB). It took 13 to 16 s per search instead of 39 to
+  46 s on the same 4 threads, and 0.9 GB of memory instead of 1.6 GB, but it put some
+  results in another order. To use it, download it in place of the two model files
+  and rename it to `onnx/model.onnx`. Compare the two on your own questions with
+  `sme-chatbot-eval-retrieval` first.
 
 - **Loading runs in the background.** Until it ends, results keep the usual
   order. `RETRIEVAL_WARMUP=on` or `full` starts it at startup instead of on the
@@ -277,8 +293,8 @@ LLM; otherwise use `on`. Follow progress with
 `docker compose logs chatbot-api | grep warm-up`; the last line is
 `warm-up (full) finished in … s`.
 
-The image also sets `HF_HUB_OFFLINE=1`: the model is baked in at build time,
-so loading it makes no calls to huggingface.co (about 3 s saved per load).
+The image contains the embedding model and sets `HF_HUB_OFFLINE=1`: a running
+container never calls huggingface.co.
 
 ---
 

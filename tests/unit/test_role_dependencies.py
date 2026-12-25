@@ -81,7 +81,7 @@ import gradio_app
             _BACKEND, "sme_chatbot.ingestion sme_chatbot.clients pymupdf pymupdf4llm msal boto3 docx gradio", id="backend"
         ),
         pytest.param(_INGEST, "sme_chatbot.api fastapi openai langfuse sse_starlette gradio", id="ingest"),
-        pytest.param(_FRONTEND, "sme_chatbot chromadb sentence_transformers torch openai langfuse", id="frontend"),
+        pytest.param(_FRONTEND, "sme_chatbot chromadb onnxruntime tokenizers openai langfuse", id="frontend"),
     ],
 )
 def test_a_role_never_imports_another_roles_modules(tmp_path, code, others):
@@ -97,8 +97,8 @@ def test_a_role_never_imports_another_roles_modules(tmp_path, code, others):
 _BACKEND_ONLY = {"langfuse", "openai", "sse-starlette", "opentelemetry-instrumentation-logging"}
 _INGEST_ONLY = {"boto3", "botocore", "msal", "pymupdf", "python-docx"}
 _FRONTEND_ONLY = {"gradio", "gradio-client", "pandas"}
-_RETRIEVAL = {"chromadb", "sentence-transformers", "torch", "transformers"}
-_NO_ROLE = {"kubernetes", "openpyxl", "pytest", "pytest-asyncio", "respx"}
+_RETRIEVAL = {"chromadb", "onnxruntime"}
+_NO_ROLE = {"kubernetes", "openpyxl", "pytest", "pytest-asyncio", "respx", "sentence-transformers", "torch", "transformers"}
 
 
 @pytest.mark.parametrize(

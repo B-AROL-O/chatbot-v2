@@ -128,6 +128,9 @@ what citations show), `s3_bucket` and `s3_key`.
 
 ## Running it
 
+Outside Docker, run `uv run sme-fetch-model` once first: it downloads the embedding
+model (about 480 MB).
+
 ```bash
 uv run sme-ingest-s3 --dry-run       # what would be ingested, with each object's keys; writes nothing
 uv run sme-ingest-s3 --limit 5       # the first 5 objects only

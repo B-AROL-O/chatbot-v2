@@ -114,7 +114,7 @@ flowchart TD
   collector, configured with the standard `OTEL_*` variables; both are off by
   default and never on a request's path. See
   [docs/procedures/docker-deployment.md](docs/procedures/docker-deployment.md#exporting-metrics-and-logs-over-otlp).
-- Embeddings are computed locally with `sentence-transformers`
+- Embeddings are computed locally with ONNX Runtime
   (`paraphrase-multilingual-MiniLM-L12-v2`), both at ingestion and at query
   time; only chat completions go to the remote LLM.
 
@@ -169,6 +169,7 @@ re-embedding.
 
 ```bash
 uv sync
+uv run sme-fetch-model                   # embedding model, about 480 MB -> data/models/
 
 # 1. Build the structured data (SQLite) — requires Excel files in data/input/CDO/
 uv run python db/init_db.py
