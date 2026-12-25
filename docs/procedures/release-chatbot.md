@@ -12,7 +12,8 @@ Pushing a tag matching `chatbotv2/vMAJOR.MINOR.PATCH[-prerelease]` (e.g.
 `chatbotv2/v0.3.0`, `chatbotv2/v0.3.0-alpha.1`) runs the **Release Chatbot**
 workflow, which:
 
-1. Validates the tag and parses the version.
+1. Validates the tag, parses the version, and checks that `CHANGELOG.md` has a
+   section for it. Without one, a stable release stops here.
 2. Runs the test gate (`tests/unit`, `tests/backend_api`).
 3. Builds the Docker image for `linux/amd64` and `linux/arm64`, each on its
    own runner (arm64 under QEMU, ~20 min), and pushes each untagged to GHCR
@@ -22,7 +23,10 @@ workflow, which:
    platform fails, nothing is tagged and no Release is created.
 5. Creates a GitHub Release on the tag with auto-generated notes, unless one
    already exists (created in the Releases UI along with the tag).
-6. Appends a **Container image** section to the Release's notes: the image tag
+6. Puts the version's `CHANGELOG.md` section at the top of the Release's notes,
+   as **Highlights**. See
+   [The highlights in the release notes](#the-highlights-in-the-release-notes).
+7. Appends a **Container image** section to the Release's notes: the image tag
    linked to the GHCR package, the `docker pull` command, and the digest of
    the multi-platform image. See
    [The image in the release notes](#the-image-in-the-release-notes).
@@ -77,13 +81,17 @@ Before tagging:
   is **no run** for that commit, it is because the merge touched none of the
   workflow's path filter (`src/sme_chatbot/**`, `frontends/**`,
   `tests/unit/**`, `tests/backend_api/**`, `pyproject.toml`, `uv.lock`,
-  `Dockerfile`, `scripts/release_notes_image.sh`, the workflow itself) — a
+  `Dockerfile`, `scripts/release_notes_highlights.py`,
+  `scripts/release_notes_image.sh`, the workflow itself) — a
   docs-only commit, or one that changes only other scripts, cannot move the
   test gate, so an absent run there is expected, not a
   missing signal. For anything else, an absent run means the release gate
   has not been exercised: don't tag until one appears.
 - `uv run pytest tests/unit tests/backend_api` passes locally — the same gate
   the release workflow re-runs, so a local failure will fail the release too.
+- `CHANGELOG.md` on that commit has a `## X.Y.Z — YYYY-MM-DD` section for the
+  version, not `## Unreleased`. The release notes start with it, and the
+  workflow stops without it.
 - Decide the version. Check the latest tag: `git tag -l 'chatbotv2/v*' --sort=-v:refname | head -5`.
   The workflow warns (but doesn't block) if the new
   version isn't higher than the last one.
@@ -116,9 +124,10 @@ git ls-remote --tags origin | grep chatbotv2/v0.3.0
 
 Watch the run under **Actions → Release Chatbot**. On success:
 
-- A GitHub Release exists at the tag, with auto-generated notes and a
-  **Container image** section at the end. Wait for that section before
-  announcing the release: it is the last step of the run.
+- A GitHub Release exists at the tag. Its notes start with **Highlights**,
+  then come the auto-generated notes, and a **Container image** section is at
+  the end. Wait for that section before announcing the release: it is the last
+  step of the run.
 - The image is at `ghcr.io/b-arol-o/chatbotv2:0.3.0`
   (and `:latest` if it wasn't a pre-release).
 
@@ -137,6 +146,32 @@ while the package is private, which hides the problem. If the pull says
 **first release** to the package (and in a fork): GHCR creates the package
 private, whatever the repository's visibility. Visibility is set once per
 package; later releases keep it.
+
+### The highlights in the release notes
+
+[`scripts/release_notes_highlights.py`](../../scripts/release_notes_highlights.py)
+puts the version's section of `CHANGELOG.md` at the top of the Release's notes,
+under `## Highlights`, with a link to the changelog. It joins the wrapped lines
+of each paragraph and list item, because GitHub keeps line breaks in release
+notes.
+
+- The text comes from the tagged commit. To correct it after the release, edit
+  the notes on GitHub, and `CHANGELOG.md` too.
+- Notes that already have a **Highlights** heading, for example written in the
+  Releases UI, are left as they are.
+- A pre-release needs no section of its own. Without one, it gets no
+  highlights.
+
+To add them by hand, run the script from a checkout of the tag, with a `gh`
+signed in to an account that can edit the repository's releases. Running it
+again is safe:
+
+```bash
+GH_REPO=B-AROL-O/chatbot-v2 scripts/release_notes_highlights.py chatbotv2/v0.3.0
+```
+
+With `--print` it only writes the section to the terminal, to paste into the
+notes.
 
 ### The image in the release notes
 
