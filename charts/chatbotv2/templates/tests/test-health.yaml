@@ -16,7 +16,7 @@ spec:
     {{- toYaml .Values.podSecurityContext | nindent 4 }}
   containers:
     - name: health
-      # The chart's own image: already on the node, and it has Python.
+      # The backend's image: already on the node, and it has Python.
       image: {{ include "chatbotv2.image" . | quote }}
       imagePullPolicy: {{ .Values.image.pullPolicy }}
       command:

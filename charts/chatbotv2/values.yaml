@@ -2,10 +2,15 @@
 # Default values for the chatbotv2 chart.
 # Install guide and the full reference: docs/procedures/kubernetes-deployment.md
 
+# One image per role. This one is the backend's; the frontend's and the
+# ingestor's are gradio.image and ingestion.image below.
 image:
   repository: ghcr.io/b-arol-o/chatbotv2
-  # Empty = the chart's appVersion, i.e. the release this chart version ships.
+  # Release to deploy, for all three images. Empty = the chart's appVersion, i.e.
+  # the release this chart version ships. Must be newer than 2.6.0: up to then
+  # one image ran every role.
   tag: ""
+  # For all three images.
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []
@@ -41,7 +46,8 @@ config: {}
 # the OTLP exporter's OTEL_EXPORTER_OTLP_HEADERS / _METRICS_HEADERS /
 # _LOGS_HEADERS, which carry the collector's credentials). Either the chart
 # creates a Secret from `secrets`, or `existingSecret` names one you manage,
-# holding the same keys. Not both.
+# holding the same keys. Not both. DOCSVC_* and S3_* reach the ingestion job
+# only, the others the backend only.
 secrets: {}
 #  LLM_API_TOKEN: changeme
 existingSecret: ""
@@ -123,6 +129,10 @@ api:
 
 gradio:
   enabled: true
+  image:
+    repository: ghcr.io/b-arol-o/chatbotv2-gradio
+    # Empty = image.tag, then the chart's appVersion.
+    tag: ""
   # Must stay 1 with `auth` below: a login is known only to the replica that
   # took it.
   replicaCount: 1
@@ -136,7 +146,6 @@ gradio:
   # TLS at the ingress. Either the chart creates a Secret from `password`, or
   # `existingSecret` names one you manage, holding the key
   # GRADIO_AUTH_PASSWORD. Only the frontend reads it, never the backend.
-  # Needs an image newer than 2.5.0 (image.tag): older ones ignore the login.
   auth:
     username: ""
     password: ""
@@ -166,6 +175,10 @@ gradio:
 # docs/procedures/kubernetes-deployment.md "Ingesting documents".
 ingestion:
   enabled: false
+  image:
+    repository: ghcr.io/b-arol-o/chatbotv2-ingest
+    # Empty = image.tag, then the chart's appVersion.
+    tag: ""
   # The ingestor to run: ["sme-ingest-docsvc"] (DocumentService) or
   # ["sme-ingest-s3"] (an S3-compatible bucket: set the S3_* settings in
   # `config` and S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY in `secrets`).

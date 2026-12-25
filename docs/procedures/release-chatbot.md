@@ -75,10 +75,6 @@ at release time**; use `/health` or the OCI labels to identify a deployment.
 
 Before tagging:
 
-- **For a stable version, issue #83 is merged.** Until then, release only
-  pre-releases from `main`. A stable release moves `latest` of `chatbotv2` to an
-  image with the backend alone, while Compose and the Helm chart still run Gradio
-  and ingestion from it.
 - The default branch (the branch releases are tagged from) is green —
   **CI Chatbot** passing on the exact commit you're releasing (it runs on
   `push` to that branch, not just on PRs; the workflow triggers on `main` and
@@ -254,10 +250,10 @@ The images must pull anonymously for `imagetools inspect` to work without a
 ### After the release: point the Helm chart at it
 
 The Helm chart deploys its `appVersion` unless `image.tag` is set (see
-[`kubernetes-deployment.md`](kubernetes-deployment.md)). Once the image
-pulls, open a PR that sets `appVersion` in `charts/chatbotv2/Chart.yaml` to the
+[`kubernetes-deployment.md`](kubernetes-deployment.md)). Once the three images
+pull, open a PR that sets `appVersion` in `charts/chatbotv2/Chart.yaml` to the
 new version and bumps the chart's own `version`. The chart's CI installs it on
-kind with that image, so the PR also checks the release runs on Kubernetes.
+kind with those images, so the PR also checks the release runs on Kubernetes.
 
 ---
 

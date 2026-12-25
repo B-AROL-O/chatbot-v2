@@ -138,14 +138,12 @@ uv run sme-ingest-s3                 # everything under S3_PREFIX
 uv run sme-ingest-s3 --prefix manual/   # one folder
 ```
 
-In Docker Compose, run it in the backend's image and volume:
+In Docker Compose, use the `chatbot-ingest` service (see
+[Docker deployment](docker-deployment.md#running-ingestion-no-source-checkout-needed)):
 
 ```bash
-docker compose run --rm chatbot-api sme-ingest-s3 --dry-run
+docker compose run --rm chatbot-ingest sme-ingest-s3 --dry-run
 ```
-
-This works with the released image. If you built the images yourself, use the `ingest`
-one, see [Docker deployment](docker-deployment.md#step-3--build-the-images).
 
 **Stop the backend first** when writing a store it has open, as with
 `sme-ingest-docsvc` (see [Kubernetes](kubernetes-deployment.md#ingesting-documents)).

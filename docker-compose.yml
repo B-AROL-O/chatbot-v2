@@ -4,9 +4,15 @@
 #
 # Details at https://github.com/B-AROL-O/chatbot-v2
 
-# Release image; set CHATBOT_IMAGE to pin a version, e.g.
-# CHATBOT_IMAGE=ghcr.io/b-arol-o/chatbotv2:<version>
-x-chatbot-image: &chatbot-image ${CHATBOT_IMAGE:-ghcr.io/b-arol-o/chatbotv2:latest}
+# One image per role, all with the same version: set CHATBOT_VERSION in .env to pin
+# it, e.g. CHATBOT_VERSION=<version>. To use other images, for example ones you
+# built, set CHATBOT_IMAGE, CHATBOT_GRADIO_IMAGE and CHATBOT_INGEST_IMAGE.
+
+# What the three services may do: they can write only to /tmp and to the volumes.
+x-restricted: &restricted
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
 
 services:
 
@@ -16,9 +22,10 @@ services:
   #
   # Future: a .NET web portal will proxy to this service instead of (or
   # alongside) chatbot-gradio — see ADR 0001. Not implemented here;
-  # this compose file only stands up the two services this repo owns.
+  # this compose file only runs the services this repo owns.
   chatbot-api:
-    image: *chatbot-image
+    <<: *restricted
+    image: ${CHATBOT_IMAGE:-ghcr.io/b-arol-o/chatbotv2:${CHATBOT_VERSION:-latest}}
     build: .
     # Loopback only by default: with AUTH_MODE=dev (the .env.example default)
     # this port answers anyone, with every document and the whole CDO
@@ -30,13 +37,23 @@ services:
       # Inside the container. Set here so that an API_HOST in .env, meant for a
       # native run, cannot make the published port unreachable.
       - API_HOST=0.0.0.0
+      # .env holds the secrets of every service. Blank here: the ones that the
+      # backend does not use.
+      - DOCSVC_READ_CLIENT_SECRET=
+      - GRADIO_AUTH_PASSWORD=
+      - INGEST_PASSWORD=
+      - METRICS_OTLP_PASSWORD=
+      - S3_ACCESS_KEY_ID=
+      - S3_SECRET_ACCESS_KEY=
     env_file:
       - path: .env
         required: false
     volumes:
       # data/ must be populated by the ETL + ingest scripts before starting
-      # (see README.md "Quickstart").
+      # (see README.md "Quickstart"). Writable: Chroma writes to its SQLite file
+      # even to read.
       - ./data:/app/data
+    tmpfs: [/tmp]
     labels:
       # Opt-in for the alloy log shipper below (alloy/client.alloy).
       com.sme-chatbot.telemetry.job: chatbot
@@ -46,17 +63,11 @@ services:
   # Thin HTTP/SSE client of chatbot-api (frontends/gradio_app.py) — no RAG
   # logic lives here. UI available at http://localhost:7860
   chatbot-gradio:
-    # The released image still serves both. The Dockerfile no longer does: to build
-    # locally, give each service an image name of its own (docs/procedures/docker-deployment.md
-    # "Step 3"), or both would run whichever was built last.
-    image: ${CHATBOT_GRADIO_IMAGE:-${CHATBOT_IMAGE:-ghcr.io/b-arol-o/chatbotv2:latest}}
+    <<: *restricted
+    image: ${CHATBOT_GRADIO_IMAGE:-ghcr.io/b-arol-o/chatbotv2-gradio:${CHATBOT_VERSION:-latest}}
     build:
       context: .
       target: gradio
-    # No `uv run` needed at runtime: the image's venv is already fully
-    # synced and its bin/ is on PATH (see Dockerfile), so the venv's own
-    # python is used directly.
-    command: python frontends/gradio_app.py
     # Loopback only by default, like chatbot-api: Gradio has no login unless
     # GRADIO_AUTH_USERNAME and GRADIO_AUTH_PASSWORD are set.
     ports:
@@ -80,21 +91,7 @@ services:
       - GRADIO_TITLE
       - GRADIO_USER_ID
       - LOG_LEVEL
-    # The released image's HEALTHCHECK probes the backend on :8000, which this
-    # container doesn't serve: probe Gradio's own :7860 instead. GET / is
-    # served by Gradio itself and answers even while the backend is down, so
-    # this reports the frontend's health, not the backend's. Not GET /config:
-    # it answers 401 when a login is set (GRADIO_AUTH_USERNAME).
-    healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - import urllib.request; urllib.request.urlopen('http://localhost:7860/', timeout=4)
-      interval: 30s
-      timeout: 5s
-      start_period: 30s
-      retries: 3
+    tmpfs: [/tmp]
     # Wait for the backend's HEALTHCHECK (GET /health), not just for its
     # container to exist.
     depends_on:
@@ -104,6 +101,41 @@ services:
       # Opt-in for the alloy log shipper below (alloy/client.alloy).
       com.sme-chatbot.telemetry.job: chatbot
     restart: unless-stopped
+
+  # ── Ingestion — run by hand, profile "ingest" ───────────────────────────
+  # Writes the documents domain's store in ./data. Not started by
+  # `docker compose up`. Run it when you need it, for example:
+  #   docker compose run --rm chatbot-ingest sme-ingest-docsvc --limit 5
+  #   docker compose run --rm chatbot-ingest sme-ingest-s3 --dry-run
+  chatbot-ingest:
+    <<: *restricted
+    image: ${CHATBOT_INGEST_IMAGE:-ghcr.io/b-arol-o/chatbotv2-ingest:${CHATBOT_VERSION:-latest}}
+    build:
+      context: .
+      target: ingest
+    profiles: [ingest]
+    environment:
+      # Blank here: the secrets in .env that ingestion does not use.
+      - GRADIO_AUTH_PASSWORD=
+      - INGEST_PASSWORD=
+      - LANGFUSE_PUBLIC_KEY=
+      - LANGFUSE_SECRET_KEY=
+      - LLM_API_TOKEN=
+      - METRICS_OTLP_PASSWORD=
+      - OTEL_EXPORTER_OTLP_HEADERS=
+      - OTEL_EXPORTER_OTLP_METRICS_HEADERS=
+      - OTEL_EXPORTER_OTLP_LOGS_HEADERS=
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./data:/app/data
+      # On disk, not in memory: a document is downloaded here first, and an S3
+      # object can be 200 MB (S3_MAX_OBJECT_MB). `run --rm` removes it.
+      - /tmp
+    labels:
+      # Opt-in for the alloy log shipper below (alloy/client.alloy).
+      com.sme-chatbot.telemetry.job: chatbot
 
   # ── Log shipper (Grafana Alloy) — opt-in, profile "observability" ──────
   # Ships the logs of this stack's containers (those labelled

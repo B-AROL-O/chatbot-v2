@@ -2,11 +2,11 @@
 #
 # deploy_chatbot_remotely.sh
 #
-# Pull and start a released chatbot image on a deployment/test host
+# Pull and start the released chatbot images on a deployment/test host
 # (e.g. deploy-host), then verify the container came up healthy.
 #
 # Modeled after the manual steps documented in docs/procedures/docker-deployment.md
-# ("Deploying a released image to a remote host" / "Upgrading or rolling back").
+# ("Deploying a release to a remote host" / "Upgrading or rolling back").
 #
 # Run this ON the target host, from the directory containing docker-compose.yml
 # and .env (see docs/procedures/docker-deployment.md for one-time setup):
@@ -36,7 +36,7 @@ usage() {
 Usage: $(basename "$0") [-h|--help] <version> [health_url]
 
 Arguments:
-  version     Image tag to deploy, e.g. 0.7.0-rc.2 (required)
+  version     Release to deploy, i.e. the tag of its images, e.g. 0.7.0-rc.2 (required)
   health_url  Health endpoint to poll (default: http://localhost:8000/health)
 
 Options:
@@ -47,7 +47,8 @@ Environment (run over SSH from your workstation instead of on the host):
   REMOTE_HOST  SSH host, e.g. deploy-host. Requires REMOTE_USER too.
   REMOTE_DIR   Remote deployment directory, relative to \$HOME on the
                remote host unless absolute (default: chatbotv2-test)
-  IMAGE_REPO   Image to pull, without the tag (default: ghcr.io/b-arol-o/chatbotv2)
+  IMAGE_REPO   Backend image, without the tag (default: ghcr.io/b-arol-o/chatbotv2).
+               The other two images have the same name plus -gradio and -ingest
 
 Examples:
   $(basename "$0") 0.7.0-rc.2
@@ -108,11 +109,23 @@ fi
 command -v docker >/dev/null 2>&1 || die "'docker' is required but not installed."
 command -v curl >/dev/null 2>&1 || die "'curl' is required but not installed."
 
-export CHATBOT_IMAGE="${IMAGE_REPO}:${VERSION}"
+# Up to 2.6.0 one image ran every role, and docker-compose.yml started all of them
+# from it. Neither works with the other's docker-compose.yml.
+if [[ "$(printf '%s\n2.6.0\n' "${VERSION%%-*}" | sort -V | tail -n 1)" == 2.6.0 ]]; then
+  ! grep -q CHATBOT_INGEST_IMAGE docker-compose.yml \
+    || die "Release ${VERSION} has one image for every role, but this docker-compose.yml needs one per role. Copy docker-compose.yml from the tag chatbotv2/v${VERSION} first."
+else
+  grep -q CHATBOT_INGEST_IMAGE docker-compose.yml \
+    || die "Release ${VERSION} has one image per role, but this docker-compose.yml starts every service from the same one. Copy docker-compose.yml from the tag chatbotv2/v${VERSION} first."
+fi
 
-echo "=== Pulling ${CHATBOT_IMAGE} ==="
+export CHATBOT_IMAGE="${IMAGE_REPO}:${VERSION}"
+export CHATBOT_GRADIO_IMAGE="${IMAGE_REPO}-gradio:${VERSION}"
+export CHATBOT_INGEST_IMAGE="${IMAGE_REPO}-ingest:${VERSION}"
+
+echo "=== Pulling release ${VERSION} (${IMAGE_REPO}) ==="
 if ! docker compose pull; then
-  die "docker compose pull failed for ${CHATBOT_IMAGE}. If it said 'unauthorized' or 'pull access denied', the package may not be public or a stale ghcr.io login may be stored: see docs/procedures/release-chatbot.md 'Pulling the image'. If it couldn't reach the Docker daemon, check 'docker info' / that the Docker service is running. Otherwise confirm the tag exists in the registry."
+  die "docker compose pull failed for release ${VERSION}. If it said 'unauthorized' or 'pull access denied', the package may not be public or a stale ghcr.io login may be stored: see docs/procedures/release-chatbot.md 'Pulling the image'. If it couldn't reach the Docker daemon, check 'docker info' / that the Docker service is running. Otherwise confirm the tag exists in the registry."
 fi
 
 echo "=== Starting containers ==="
@@ -150,6 +163,7 @@ fi
 echo "=== docker compose ps ==="
 docker compose ps
 
-echo "=== Deployed ${CHATBOT_IMAGE} successfully ==="
+echo "=== Deployed release ${VERSION} (${IMAGE_REPO}) successfully ==="
+echo "Set CHATBOT_VERSION=${VERSION} in .env, and no CHATBOT_IMAGE, so that later docker compose commands (chatbot-ingest too) use the same release."
 
 # EOF

@@ -13,6 +13,14 @@ When you upgrade:
   warning
 - If you run without Docker, run `uv run sme-fetch-model` once. The backend and
   the ingestors no longer download the embedding model on first use
+- With Docker Compose, copy the new `docker-compose.yml` to every host, and in
+  `.env` replace `CHATBOT_IMAGE=ghcr.io/b-arol-o/chatbotv2:<version>` with
+  `CHATBOT_VERSION=<version>`. `CHATBOT_IMAGE` now sets the backend's image only
+- Run ingestion with `docker compose run --rm chatbot-ingest sme-ingest-docsvc`:
+  the backend's image can't ingest any more
+- With the Helm chart, change an `image.tag` pinned to 2.6.0 or older. If you set
+  `image.repository`, set `gradio.image.repository` and
+  `ingestion.image.repository` too
 
 Changes:
 
@@ -24,11 +32,17 @@ Changes:
   use
 - Changed: the `Dockerfile` builds one image per role: `backend` (the default),
   `gradio` and `ingest`. None has pip or setuid programs, the application can't change
-  its own code, and all run with a read-only file system. To build with Docker
-  Compose, set `CHATBOT_IMAGE` and `CHATBOT_GRADIO_IMAGE` to two different names (#82)
+  its own code, and all run with a read-only file system (#82)
 - Changed: a release publishes three images with the same version.
   `ghcr.io/b-arol-o/chatbotv2` is now the backend only; the Gradio frontend is
   `chatbotv2-gradio` and the ingestion commands are in `chatbotv2-ingest` (#84)
+- Changed: Docker Compose runs each role from its own image, with a read-only file
+  system and no capabilities. `CHATBOT_VERSION` sets the version of all three. The new
+  `chatbot-ingest` service runs ingestion on request. The backend no longer gets the
+  DocumentService and S3 credentials, nor the ingestor the LLM token (#83)
+- Helm chart 0.6.0: the same split. `gradio.image` and `ingestion.image` replace
+  the frontend's and the ingestor's image, and `image.tag` still sets the version of all.
+  It refuses the versions up to 2.6.0, which have one image (#83)
 - For developers: `pyproject.toml` has one dependency group per role (`backend`,
   `ingest`, `frontend`). `uv sync` still installs everything (#80)
 

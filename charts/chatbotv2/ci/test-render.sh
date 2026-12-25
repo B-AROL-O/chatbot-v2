@@ -41,6 +41,13 @@ expect_no_match() {
   if grep -qE -- "$2" <<<"$3"; then fail "$1"; else pass "$1"; fi
 }
 
+# expect_images <description> <every image, sorted, space-separated> <rendered text>
+expect_images() {
+  local got
+  got="$(sed -nE 's/^ +image: "(.*)"$/\1/p' <<<"$3" | LC_ALL=C sort -u | paste -sd' ')"
+  if [[ "$got" == "$2" ]]; then pass "$1"; else fail "$1: got $got"; fi
+}
+
 echo "== invalid values fail the render"
 expect_error "no values" "llm.baseUrl is required"
 expect_error "no model" "llm.model is required" --set llm.baseUrl=http://x
@@ -70,11 +77,15 @@ expect_error "login password twice" "gradio.auth.password or gradio.auth.existin
   -f "$MIN" --set gradio.auth.username=u --set gradio.auth.password=p --set gradio.auth.existingSecret=s
 LOGIN=(--set gradio.auth.username=u --set gradio.auth.password=p)
 expect_error "login with 2 frontend replicas" "gradio.auth needs gradio.replicaCount: 1" \
-  -f "$MIN" "${LOGIN[@]}" --set image.tag=2.6.0 --set gradio.replicaCount=2
-for tag in 2.5.0 v2.4.0 2.5 2.5.0-rc1; do
-  expect_error "login with image $tag, which ignores it" "gradio.auth needs an image newer than 2.5.0" \
-    -f "$MIN" "${LOGIN[@]}" --set-string image.tag="$tag"
+  -f "$MIN" "${LOGIN[@]}" --set gradio.replicaCount=2
+for tag in 2.6.0 v2.4.0 2.5 2.6.0-rc1; do
+  expect_error "release $tag, which has no frontend image" "chatbotv2-gradio:$tag does not exist" \
+    -f "$MIN" --set-string image.tag="$tag"
 done
+expect_error "gradio.image.tag from a release without that image" "chatbotv2-gradio:2.6.0 does not exist" \
+  -f "$MIN" --set gradio.image.tag=2.6.0
+expect_error "release 2.6.0, which has no ingestion image" "chatbotv2-ingest:2.6.0 does not exist" \
+  -f "$MIN" --set gradio.enabled=false --set ingestion.enabled=true --set image.tag=2.6.0
 expect_error "prompt twice" "documentsDomain.systemPrompt or config.DOCUMENTS_SYSTEM_PROMPT_FILE" \
   -f "$MIN" --set documentsDomain.systemPrompt=p --set config.DOCUMENTS_SYSTEM_PROMPT_FILE=/p
 expect_error "2 replicas on ReadWriteOnce" "needs persistence.accessModes to include ReadWriteMany" \
@@ -100,8 +111,8 @@ done
 echo "== defaults (minimal values)"
 out="$(render -f "$MIN")"
 app_version="$(sed -n 's/^appVersion: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$CHART/Chart.yaml")"
-expect_match "image tag defaults to appVersion $app_version" \
-  "image: \"ghcr.io/b-arol-o/chatbotv2:$app_version\"" "$out"
+expect_images "default images, tagged with appVersion $app_version" \
+  "ghcr.io/b-arol-o/chatbotv2-gradio:$app_version ghcr.io/b-arol-o/chatbotv2:$app_version" "$out"
 expect_match "ReadWriteOnce volume: Recreate strategy" "type: Recreate" "$out"
 expect_match "claim kept on uninstall" "helm.sh/resource-policy: keep" "$out"
 expect_no_match "no Secret without secrets" "^kind: Secret$" "$out"
@@ -111,6 +122,25 @@ expect_match "runs as uid 1000" "runAsUser: 1000" "$out"
 expect_match "frontend never shares publicly" 'name: CHATBOT_SHARE[[:space:]]+value: "false"' \
   "$(tr '\n' ' ' <<<"$out")"
 expect_no_match "no ingestion CronJob by default" "^kind: CronJob$" "$out"
+
+echo "== one image per role"
+ALL=(-f "$MIN" --set ingestion.enabled=true)
+THREE="ghcr.io/b-arol-o/chatbotv2-gradio:9.0.0 ghcr.io/b-arol-o/chatbotv2-ingest:9.0.0 ghcr.io/b-arol-o/chatbotv2:9.0.0"
+expect_images "image.tag sets the version of the three images" \
+  "$THREE" \
+  "$(render "${ALL[@]}" --set image.tag=9.0.0)"
+expect_images "each image can be replaced" "r/a:1 r/g:2 r/i:3" \
+  "$(render "${ALL[@]}" --set image.repository=r/a --set-string image.tag=1 \
+    --set gradio.image.repository=r/g --set-string gradio.image.tag=2 \
+    --set ingestion.image.repository=r/i --set-string ingestion.image.tag=3)"
+for part in api-deployment:chatbotv2 gradio-deployment:chatbotv2-gradio ingestion-cronjob:chatbotv2-ingest; do
+  expect_images "${part%:*} runs ${part#*:}" "ghcr.io/b-arol-o/${part#*:}:9.0.0" \
+    "$(render "${ALL[@]}" --set image.tag=9.0.0 --show-only "templates/${part%:*}.yaml")"
+done
+# What `helm upgrade --reuse-values` leaves from a chart older than 0.6.0.
+expect_images "renders without gradio.image and ingestion.image in the values" \
+  "$THREE" \
+  "$(render "${ALL[@]}" --set image.tag=9.0.0 --set gradio.image=null --set ingestion.image=null)"
 
 echo "== full values"
 out="$(render -f "$FULL")"
@@ -142,6 +172,20 @@ expect_match "ingestion runs sme-ingest-docsvc by default" 'sme-ingest-docsvc' "
 s3="$(render -f "$FULL" --set 'ingestion.command[0]=sme-ingest-s3' --show-only templates/ingestion-cronjob.yaml)"
 expect_match "ingestion command is configurable" '^ +- sme-ingest-s3$' "$s3"
 expect_no_match "only the chosen ingestor runs" 'sme-ingest-docsvc' "$s3"
+# blank <rendered text>: the variables set to "", which hide the Secret's
+blank() { tr '\n' ' ' <<<"$1" | grep -oE 'name: [A-Z0-9_]+ +value: ""' | awk '{print $2}' | LC_ALL=C sort | paste -sd' '; }
+INGEST_KEYS="DOCSVC_READ_CLIENT_SECRET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY"
+job="$(helm template t "$CHART" -f "$FULL" --show-only templates/ingestion-cronjob.yaml)"
+own="$(render -f "$MIN" --set existingSecret=mine --show-only templates/api-deployment.yaml)"
+for case in "the chart's Secret:$api" "existingSecret:$own"; do
+  if [[ "$(blank "${case#*:}")" == "$INGEST_KEYS" ]]; then
+    pass "backend gets no ingestion credentials from ${case%%:*}"
+  else
+    fail "backend gets no ingestion credentials from ${case%%:*}: blank are $(blank "${case#*:}")"
+  fi
+done
+expect_match "ingestion gets no LLM token" 'LLM_API_TOKEN' "$(blank "$job")"
+expect_no_match "ingestion keeps its own credentials" 'DOCSVC|S3_' "$(blank "$job")"
 
 echo "== api only, AUTH_MODE=jwt"
 out="$(render -f "$CHART/ci/api-only-values.yaml")"
@@ -171,10 +215,10 @@ expect_no_match "probes skip /config, which answers 401 with a login" "path: /co
 expect_match "probes check /" "path: /$" "$health"
 expect_no_match "helm test skips /config" '"/config"' \
   "$(helm template t "$CHART" -f "$MIN" --show-only templates/tests/test-health.yaml)"
-out="$(render -f "$MIN" --set image.tag=2.6.0 --set gradio.auth.username=u --set gradio.auth.password=pw-test)"
-gradio="$(helm template t "$CHART" -f "$MIN" --set image.tag=2.6.0 --set gradio.auth.username=u --set gradio.auth.password=pw-test \
+out="$(render -f "$MIN" --set gradio.auth.username=u --set gradio.auth.password=pw-test)"
+gradio="$(helm template t "$CHART" -f "$MIN" --set gradio.auth.username=u --set gradio.auth.password=pw-test \
   --show-only templates/gradio-deployment.yaml)"
-api="$(helm template t "$CHART" -f "$MIN" --set image.tag=2.6.0 --set gradio.auth.username=u --set gradio.auth.password=pw-test \
+api="$(helm template t "$CHART" -f "$MIN" --set gradio.auth.username=u --set gradio.auth.password=pw-test \
   --show-only templates/api-deployment.yaml)"
 expect_match "password in the frontend's own Secret" "name: t-chatbotv2-gradio-auth" "$out"
 expect_match "frontend reads the password from the Secret" \
@@ -183,16 +227,16 @@ expect_match "frontend reads the password from the Secret" \
 expect_no_match "password never a plain env value" "pw-test" "$gradio"
 expect_match "frontend restarts when the password changes" "checksum/gradio-auth:" "$gradio"
 expect_no_match "backend never gets the frontend's password" "gradio-auth|GRADIO_AUTH" "$api"
-out="$(render -f "$MIN" --set image.tag=2.6.0 --set gradio.auth.username=u --set gradio.auth.existingSecret=my-login)"
+out="$(render -f "$MIN" --set gradio.auth.username=u --set gradio.auth.existingSecret=my-login)"
 expect_no_match "no chart Secret with existingSecret" "^kind: Secret$" "$out"
 expect_match "frontend reads the named Secret" "name: my-login" "$out"
-notes="$(helm install t "$CHART" --dry-run=client -f "$FULL" --set image.tag=2.6.0 --set gradio.auth.username=u \
+notes="$(helm install t "$CHART" --dry-run=client -f "$FULL" --set gradio.auth.username=u \
   --set gradio.auth.password=p 2>&1)"
 expect_no_match "no 'no login' warning with a login" "has no login" "$notes"
 expect_match "notes say the login is a shared gate" "shared by" "$notes"
 
-for tag in 2.5.1 2.6.0-rc1 latest; do
-  expect_match "login accepted with image $tag" "name: GRADIO_AUTH_USERNAME" \
+for tag in 2.6.1 2.7.0-rc.1 latest; do
+  expect_match "release $tag accepted, with a login" "name: GRADIO_AUTH_USERNAME" \
     "$(render -f "$MIN" "${LOGIN[@]}" --set-string image.tag="$tag")"
 done
 # What `helm upgrade --reuse-values` leaves from a chart older than 0.5.0.

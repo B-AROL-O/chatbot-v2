@@ -4,8 +4,14 @@ How to run the sme-chatbot on a Kubernetes cluster with the Helm chart in
 [`charts/chatbotv2/`](../../charts/chatbotv2/). For a single host, Docker
 Compose is simpler: see [`docker-deployment.md`](docker-deployment.md).
 
-The chart deploys the released image `ghcr.io/b-arol-o/chatbotv2`, by default
-the release given by the chart's `appVersion`:
+The chart deploys the released images, one per role, by default those of the
+release given by the chart's `appVersion`:
+
+| Role | Image | Values key |
+| --- | --- | --- |
+| backend | `ghcr.io/b-arol-o/chatbotv2` | `image` |
+| frontend | `ghcr.io/b-arol-o/chatbotv2-gradio` | `gradio.image` |
+| ingestion | `ghcr.io/b-arol-o/chatbotv2-ingest` | `ingestion.image` |
 
 | Object | What it runs |
 | --- | --- |
@@ -19,7 +25,7 @@ the release given by the chart's `appVersion`:
 | Ingress `<release>-chatbotv2` | optional |
 
 Requirements: Helm 3 or 4, and a cluster that can pull from `ghcr.io`
-(the image is public). The image is built for `linux/amd64` and
+(the images are public). They are built for `linux/amd64` and
 `linux/arm64`.
 
 ---
@@ -50,7 +56,12 @@ and the API. A missing or contradictory value stops the install with a message
 naming the value to fix (for example
 `llm.baseUrl is required: the OpenAI-compatible endpoint (LLM_BASE_URL)`).
 
-To deploy another release, set `image.tag` (e.g. `--set image.tag=2.0.0`).
+To deploy another release, set `image.tag`, which sets the version of the three
+images. It must be newer than 2.6.0: up to then one image ran every role, and the
+chart refuses those versions. To install one of them, use the chart from its tag,
+for example `chatbotv2/v2.6.0`.
+
+To pull from your own registry, set the `repository` of all three images.
 
 ---
 
@@ -69,7 +80,9 @@ values. [`values.yaml`](../../charts/chatbotv2/values.yaml) documents each key.
 | `GRADIO_AUTH_USERNAME`, `GRADIO_AUTH_PASSWORD` | `gradio.auth.username`, and `gradio.auth.password` or a Secret you manage named by `gradio.auth.existingSecret` (key `GRADIO_AUTH_PASSWORD`). See [Exposing the services](#exposing-the-services) |
 
 The chart keeps secrets in their place. It refuses a secret setting under
-`config`. The Gradio frontend gets only the backend URL and its own settings,
+`config`. The backend and the ingestion Job read the same Secret, but each gets only
+the settings it uses: the DocumentService and S3 credentials are blank in the backend,
+and the others are blank in the Job. The Gradio frontend gets only the backend URL and its own settings,
 never the backend's settings or secrets, and never `CHATBOT_SHARE=true`. Its
 one secret, the `gradio.auth` password, sits in a Secret of its own that the
 backend never reads; the chart refuses it under `config`, `gradio.config` and
@@ -241,10 +254,8 @@ so whoever reaches it can query every document. `gradio.auth` adds a login
 page, but it is a basic gate, not a login per user: one username and password
 shared by everyone, with no lockout after failed tries, and every user reaches
 the backend as the same `gradio.userId`. With it, use a long random password
-and TLS on the ingress. The chart refuses it with an image tagged 2.5.0 or
-older, which ignores the login (a tag that is not a version, such as `latest`,
-can't be checked), and with `gradio.replicaCount` above 1, since each replica
-only knows the logins it took itself. For real per-user access, keep the host internal, or
+and TLS on the ingress. The chart refuses it with `gradio.replicaCount` above 1,
+since each replica only knows the logins it took itself. For real per-user access, keep the host internal, or
 put authentication in front of it at the ingress: for example
 [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/), or the
 ingress-nginx `nginx.ingress.kubernetes.io/auth-url` and `auth-signin`
@@ -270,6 +281,13 @@ helm rollback chatbot -n chatbot       # previous revision, image tag included
 
 A chart from a newer checkout deploys its own `appVersion` unless
 `image.tag` is pinned. `GET /health` reports the running version.
+
+**To chart 0.6.0, the first with one image per role:**
+
+- If your values pin `image.tag` to 2.6.0 or older, change it.
+- If your values set `image.repository`, set `gradio.image.repository` and
+  `ingestion.image.repository` too. The backend's image no longer runs the
+  frontend or the ingestion.
 
 ---
 

@@ -34,7 +34,7 @@ spec:
             {{- toYaml .Values.podSecurityContext | nindent 12 }}
           containers:
             - name: ingest
-              image: {{ include "chatbotv2.image" . | quote }}
+              image: {{ include "chatbotv2.ingestionImage" . | quote }}
               imagePullPolicy: {{ .Values.image.pullPolicy }}
               command:
                 {{- toYaml .Values.ingestion.command | nindent 16 }}
@@ -44,6 +44,11 @@ spec:
               {{- end }}
               envFrom:
                 {{- include "chatbotv2.backendEnvFrom" . | nindent 16 }}
+              {{- if include "chatbotv2.hasSecret" . }}
+              # The Secret also holds the backend's secrets: not for the ingestor.
+              env:
+                {{- include "chatbotv2.blankSecrets" (include "chatbotv2.backendSecretKeys" .) | nindent 16 }}
+              {{- end }}
               securityContext:
                 {{- toYaml .Values.securityContext | nindent 16 }}
               volumeMounts:

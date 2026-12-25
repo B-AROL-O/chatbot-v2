@@ -41,6 +41,18 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- printf "%s:%s" .Values.image.repository (include "chatbotv2.imageTag" .) }}
 {{- end }}
 
+{{/* The frontend's and the ingestor's images. `image` is read with defaults: values kept from a chart
+     older than 0.6.0 by `helm upgrade --reuse-values` don't have it. */}}
+{{- define "chatbotv2.gradioImage" -}}
+{{- $image := .Values.gradio.image | default dict }}
+{{- printf "%s:%s" ($image.repository | default "ghcr.io/b-arol-o/chatbotv2-gradio") ($image.tag | default (include "chatbotv2.imageTag" .)) }}
+{{- end }}
+
+{{- define "chatbotv2.ingestionImage" -}}
+{{- $image := .Values.ingestion.image | default dict }}
+{{- printf "%s:%s" ($image.repository | default "ghcr.io/b-arol-o/chatbotv2-ingest") ($image.tag | default (include "chatbotv2.imageTag" .)) }}
+{{- end }}
+
 {{- define "chatbotv2.serviceAccountName" -}}
 {{- if .Values.serviceAccount.create }}
 {{- default (include "chatbotv2.fullname" .) .Values.serviceAccount.name }}
@@ -72,9 +84,21 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- .Values.persistence.existingClaim | default (printf "%s-data" (include "chatbotv2.fullname" .)) }}
 {{- end }}
 
-{{/* The settings that may only come from a Secret. */}}
-{{- define "chatbotv2.secretKeys" -}}
-LLM_API_TOKEN DOCSVC_READ_CLIENT_SECRET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY LANGFUSE_PUBLIC_KEY LANGFUSE_SECRET_KEY HF_TOKEN OTEL_EXPORTER_OTLP_HEADERS OTEL_EXPORTER_OTLP_METRICS_HEADERS OTEL_EXPORTER_OTLP_LOGS_HEADERS
+{{/* The settings that may only come from a Secret: the backend's, then the ingestor's. */}}
+{{- define "chatbotv2.backendSecretKeys" -}}
+LLM_API_TOKEN LANGFUSE_PUBLIC_KEY LANGFUSE_SECRET_KEY HF_TOKEN OTEL_EXPORTER_OTLP_HEADERS OTEL_EXPORTER_OTLP_METRICS_HEADERS OTEL_EXPORTER_OTLP_LOGS_HEADERS
+{{- end }}
+{{- define "chatbotv2.ingestionSecretKeys" -}}
+DOCSVC_READ_CLIENT_SECRET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY
+{{- end }}
+
+{{/* Blank variables for the secrets, given as a space-separated list, that a container does not use.
+     Both read the whole Secret with envFrom, which `env` overrides. */}}
+{{- define "chatbotv2.blankSecrets" -}}
+{{- range $i, $name := splitList " " . }}{{ if $i }}
+{{ end }}- name: {{ $name }}
+  value: ""
+{{- end }}
 {{- end }}
 
 {{/* Where the documents-domain prompt is mounted. */}}
@@ -96,7 +120,7 @@ Included once, from the ConfigMap template.
 {{- if and .Values.existingSecret .Values.secrets }}
 {{- fail "set either existingSecret or secrets, not both: the backend reads one Secret" }}
 {{- end }}
-{{- $secretKeys := splitList " " (include "chatbotv2.secretKeys" .) }}
+{{- $secretKeys := splitList " " (printf "%s %s" (include "chatbotv2.backendSecretKeys" .) (include "chatbotv2.ingestionSecretKeys" .)) }}
 {{- range $key, $_ := .Values.config }}
 {{- if has $key $secretKeys }}
 {{- fail (printf "config.%s is a secret: move it to secrets (or to existingSecret)" $key) }}
@@ -132,12 +156,16 @@ Included once, from the ConfigMap template.
 {{- if gt (int $.Values.gradio.replicaCount) 1 }}
 {{- fail "gradio.auth needs gradio.replicaCount: 1: each replica keeps its logins in its own memory, so one does not recognize a login made on another" }}
 {{- end }}
-{{- /* The version a tag starts with, without a suffix such as -rc1. Other tags (latest, a commit) can't be judged. */}}
-{{- $tag := include "chatbotv2.imageTag" $ }}
-{{- $version := regexFind "^v?[0-9]+\\.[0-9]+(\\.[0-9]+)?" $tag }}
-{{- if and $version (semverCompare "<=2.5.0" $version) }}
-{{- fail (printf "gradio.auth needs an image newer than 2.5.0, not %s: older ones ignore the login and serve the page to anyone. Set image.tag" $tag) }}
 {{- end }}
+{{- end }}
+{{- $images := list }}
+{{- if .Values.gradio.enabled }}{{ $images = append $images (include "chatbotv2.gradioImage" .) }}{{ end }}
+{{- if .Values.ingestion.enabled }}{{ $images = append $images (include "chatbotv2.ingestionImage" .) }}{{ end }}
+{{- range $images }}
+{{- /* The version a tag starts with, without a suffix such as -rc1. Other tags (latest, a commit) can't be judged. */}}
+{{- $version := regexFind "^v?[0-9]+\\.[0-9]+(\\.[0-9]+)?" (last (splitList ":" .)) }}
+{{- if and $version (semverCompare "<=2.6.0" $version) }}
+{{- fail (printf "%s does not exist: up to 2.6.0 one image ran every role. Set image.tag to a newer release, or use the chart from the tag chatbotv2/v2.6.0" .) }}
 {{- end }}
 {{- end }}
 {{- if and .Values.documentsDomain.systemPrompt (hasKey .Values.config "DOCUMENTS_SYSTEM_PROMPT_FILE") }}

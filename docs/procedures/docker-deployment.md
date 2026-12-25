@@ -3,22 +3,27 @@
 How to run the sme-chatbot stack as Docker containers using the
 `docker-compose.yml` at the project root.
 
-`chatbot-api` runs the FastAPI backend (`sme-chatbot-api`); `chatbot-gradio`
-runs the thin Gradio HTTP/SSE client (`frontends/gradio_app.py`). Both use the
-released image, which up to 2.6.0 contains every role.
-
-The root `Dockerfile` (multi-stage, `uv`-based, CPU-only) now builds one image
-per role instead: see [Step 3](#step-3--build-the-images). Releases after 2.6.0
-publish the three images; Compose and the Helm chart move to them in issue #83.
+Each role runs from its own image, built by the root `Dockerfile` (multi-stage,
+`uv`-based, CPU-only) and published with every release after 2.6.0. Up to 2.6.0
+one image ran every role: see [Upgrading or rolling back](#upgrading-or-rolling-back).
 
 ---
 
 ## Services
 
-| Service | Entry point | Host port |
-| --- | --- | --- |
-| `chatbot-api` | `sme-chatbot-api` (FastAPI backend: `/health`, `/config`, `/chat/message`) | 8000 |
-| `chatbot-gradio` | `frontends/gradio_app.py` (HTTP/SSE client of `chatbot-api`) | 7860 |
+| Service | Image | Entry point | Host port |
+| --- | --- | --- | --- |
+| `chatbot-api` | `chatbotv2` | `sme-chatbot-api` (FastAPI backend: `/health`, `/config`, `/chat/message`) | 8000 |
+| `chatbot-gradio` | `chatbotv2-gradio` | `frontends/gradio_app.py` (HTTP/SSE client of `chatbot-api`) | 7860 |
+| `chatbot-ingest` | `chatbotv2-ingest` | `sme-ingest-docsvc`, `sme-ingest-s3`; only on request, see [Running ingestion](#running-ingestion-no-source-checkout-needed) | none |
+
+The images are under `ghcr.io/b-arol-o/`. `CHATBOT_VERSION` in `.env` sets the
+version of all three (default `latest`). `CHATBOT_IMAGE`, `CHATBOT_GRADIO_IMAGE` and
+`CHATBOT_INGEST_IMAGE` each replace one image, tag included.
+
+The three services run with a read-only file system, no Linux capabilities and
+`no-new-privileges`. They can write only to `/tmp` and, for the backend and the
+ingestor, to `./data`.
 
 `chatbot-gradio` talks to `chatbot-api` over the compose network at
 `http://chatbot-api:8000` (set via `CHATBOT_API_URL` in `docker-compose.yml`).
@@ -112,7 +117,7 @@ paths, Gradio frontend, DocumentService ingestion, logging).
 
 ## Step 3 — Build the images
 
-Skip this step to run the released image: `docker compose pull`.
+Skip this step to run the released images: `docker compose pull`.
 
 The `Dockerfile` has one target per role:
 
@@ -123,22 +128,20 @@ The `Dockerfile` has one target per role:
 | `ingest` | `sme-ingest-docsvc`, `sme-ingest-s3` | 1.9 GB |
 
 `backend` and `ingest` share the layers with the embedding model. Each image
-runs as uid 1000 and has no pip and no setuid programs. Each also runs with a read-only
-file system and no capabilities (`--read-only --tmpfs /tmp --cap-drop ALL
---security-opt no-new-privileges`): apart from `/tmp`, only `/app/data` has to be
-writable.
+runs as uid 1000 and has no pip and no setuid programs.
 
-To build the two services, first give each its own image name in `.env`. With one
-name for both, both would run the image that was built last:
+Name your own images in `.env`, so that they don't take the names of the released
+ones:
 
 ```bash
 CHATBOT_IMAGE=chatbot-backend:local
 CHATBOT_GRADIO_IMAGE=chatbot-gradio:local
+CHATBOT_INGEST_IMAGE=chatbot-ingest:local
 ```
 
 ```bash
-docker compose build
-docker build --target ingest -t chatbot-ingest:local .   # only to run ingestion
+docker compose build                    # the backend and the frontend
+docker compose build chatbot-ingest     # only to run ingestion
 ```
 
 The build downloads the embedding model (`paraphrase-multilingual-MiniLM-L12-v2`,
@@ -221,9 +224,12 @@ reach it. Run without Docker, `sme-chatbot-api` listens on `127.0.0.1` unless
 
 ## Environment variables
 
-`chatbot-api` gets every variable in `.env`. `chatbot-gradio` gets only the ones
-listed for it in `docker-compose.yml`, none of them a secret; add a line there if
-the frontend needs another. Key ones (full reference: `.env.example`):
+`chatbot-api` and `chatbot-ingest` get every variable in `.env`, but
+`docker-compose.yml` blanks the secrets that each does not use: the backend has no
+DocumentService or S3 credentials, and the ingestor no LLM token. `chatbot-gradio`
+gets only the variables listed for it there; its one secret is its own login
+password. Add a line there if the frontend needs another. Key ones (full reference:
+`.env.example`):
 
 | Variable | Purpose |
 | --- | --- |
@@ -342,41 +348,42 @@ docker compose down --rmi local
 
 ---
 
-## Running ingestion from the image (no source checkout needed)
+## Running ingestion (no source checkout needed)
 
-`sme-ingest-docsvc` (`src/sme_chatbot/ingestion/ingest_docsvc.py`) is baked
-into the released image's venv and already on `PATH` — the same image used for
-`chatbot-api`/`chatbot-gradio` can run it directly, with no `uv`/Python
-checkout. This is the way to (re)populate `data/chroma_docsvc_db/` on a host
-that only has `docker-compose.yml` + `.env`, such as the remote hosts in
-[Deploying a released image to a remote host](#deploying-a-released-image-to-a-remote-host-eg-deploy-host)
-below.
+The `chatbotv2-ingest` image has `sme-ingest-docsvc`
+(`src/sme_chatbot/ingestion/ingest_docsvc.py`) and `sme-ingest-s3` on its `PATH`.
+This is the way to (re)populate `data/chroma_docsvc_db/` on a host that only has
+`docker-compose.yml` + `.env`, such as the remote hosts in
+[Deploying a release to a remote host](#deploying-a-release-to-a-remote-host-eg-deploy-host)
+below. The backend's image can't ingest.
 
-With `docker-compose.yml` + `.env` present (reuses the `./data:/app/data`
-volume and `env_file` already declared for `chatbot-api`):
+`chatbot-ingest` uses the same `./data` and `.env` as the backend. It is in the
+`ingest` profile, so `docker compose up` does not start it and `docker compose pull`
+does not download it; `docker compose run` does both when needed:
 
 ```bash
 # one-off container: runs ingestion, then exits
-docker compose run --rm chatbot-api sme-ingest-docsvc --limit 5
-
-# or, if chatbot-api is already running:
-docker compose exec chatbot-api sme-ingest-docsvc --limit 5
+docker compose run --rm chatbot-ingest sme-ingest-docsvc --limit 5
 
 # rebuild the lexical (FTS5) index afterwards, same way
-docker compose run --rm chatbot-api sme-ingest-docsvc --build-lexical-index
+docker compose run --rm chatbot-ingest sme-ingest-docsvc --build-lexical-index
 ```
 
-A backend image built from the current `Dockerfile` can't ingest: use the `ingest`
-target ([Step 3](#step-3--build-the-images)) with the `docker run` command below.
+`run` uses the image already on the host. With `CHATBOT_VERSION` unset (`latest`),
+get the current one first: `docker compose --profile ingest pull`.
+
+Documents are downloaded to the container's `/tmp`, which is on disk and is removed
+with the container (`--rm`).
 
 With only the image itself (no compose file), wire the same volume/env-file
 by hand:
 
 ```bash
 docker run --rm \
+  --read-only -v /tmp --cap-drop ALL --security-opt no-new-privileges \
   --env-file .env \
   -v "$(pwd)/data:/app/data" \
-  ghcr.io/b-arol-o/chatbotv2:latest \
+  ghcr.io/b-arol-o/chatbotv2-ingest:latest \
   sme-ingest-docsvc --limit 5
 ```
 
@@ -391,12 +398,11 @@ lazily, on its next request — no restart needed.
 
 ---
 
-## Deploying a released image to a remote host (e.g. `deploy-host`)
+## Deploying a release to a remote host (e.g. `deploy-host`)
 
-Everything above builds the image locally from source. On a deployment/test
-host you instead **pull a published release image** — see
-`docs/procedures/release-chatbot.md` for how images are built and tagged
-(`ghcr.io/b-arol-o/chatbotv2:<version>`) and for
+Everything above builds the images locally from source. On a deployment/test
+host you instead **pull the published images of a release** — see
+`docs/procedures/release-chatbot.md` for how images are built and tagged and for
 what to do if the registry refuses the pull.
 
 This section walks through a real run on `deploy-host`; adjust host, paths,
@@ -471,11 +477,17 @@ internally hosted Ollama endpoint instead of a cloud LLM:
 +LLM_MODEL=qwen3.6:35b
 ```
 
-### Step 4 — No edit needed: `docker-compose.yml` already pins a registry image
+### Step 4 — Set the release to run
 
-The root `docker-compose.yml` sets `image:` (default
-`ghcr.io/b-arol-o/chatbotv2:latest`) *alongside* `build:` on both services. That means the file you copied over in Step 2
-already works for `docker compose pull` as-is — there's no swap to make.
+The root `docker-compose.yml` names the released images, so the file you copied
+over in Step 2 works as it is. Pin the version in `.env`, so that every later
+command, ingestion included, uses the same release:
+
+```bash
+CHATBOT_VERSION=<version>
+```
+
+Without it, the images are the `latest` ones, i.e. the last stable release.
 
 `build:` stays in the file even though `deploy-host` has no Dockerfile or
 source checked out — that's harmless. `docker compose pull` only looks at
@@ -483,16 +495,11 @@ source checked out — that's harmless. `docker compose pull` only looks at
 already present locally, so it skips building. Just don't run
 `docker compose build` (or `up --build`) on this host — with no Dockerfile in
 `.`, that would fail. If you'd rather remove the possibility entirely, comment
-out `build:` on both services after copying the file over.
-
-To deploy a specific version instead of the `:latest` default, set
-`CHATBOT_IMAGE` before pulling (see
-[Upgrading or rolling back](#upgrading-or-rolling-back) below), or edit the
-default in the two places that name it.
+out `build:` on the services after copying the file over.
 
 ### Step 5 — Pull and start
 
-The image is public, so no registry login is needed. If the pull fails with
+The images are public, so no registry login is needed. If a pull fails with
 `unauthorized`, see `docs/procedures/release-chatbot.md` "Pulling the image".
 
 ```bash
@@ -522,19 +529,30 @@ confirming it can reach the backend. Then browse to
 
 ### Upgrading or rolling back
 
-Bump (or revert) the tag and re-pull — no rebuild needed:
+Change `CHATBOT_VERSION` in `.env` and re-pull — no rebuild needed:
 
 ```bash
-CHATBOT_IMAGE=ghcr.io/b-arol-o/chatbotv2:<version> docker compose pull
-CHATBOT_IMAGE=ghcr.io/b-arol-o/chatbotv2:<version> docker compose up -d
+docker compose pull
+docker compose up -d
 ```
 
-Or edit the default in the `x-chatbot-image:` line in `docker-compose.yml` if
-you'd rather not pass the env var each time.
+**From 2.6.0 or older to a newer release**, and back: up to 2.6.0 one image ran
+every role, so `docker-compose.yml` changes with the release.
+
+1. Copy the new `docker-compose.yml` to the host.
+2. In `.env`, replace `CHATBOT_IMAGE=ghcr.io/b-arol-o/chatbotv2:<version>` with
+   `CHATBOT_VERSION=<version>`. `CHATBOT_IMAGE` now sets the backend's image only:
+   left in place, it would keep the old backend next to a new frontend.
+3. Run ingestion with `chatbot-ingest` instead of `chatbot-api`, also in cron jobs
+   and scripts.
+
+To go back, restore the old `docker-compose.yml` (from the tag
+`chatbotv2/v<version>`) and `CHATBOT_IMAGE`.
 
 `scripts/deploy_chatbot_remotely.sh <version>` wraps the pull/up/verify sequence
 above — it polls `/health` until it reports the requested version instead of
-eyeballing `docker compose logs -f`, and prints `docker compose ps` plus
+reading `docker compose logs -f`, refuses a `docker-compose.yml` that does not
+fit the release, and prints `docker compose ps` plus
 recent logs if the rollout doesn't come up in time. Run it directly on the
 host (from the deployment directory, alongside `docker-compose.yml`), or from
 your workstation with `REMOTE_USER`/`REMOTE_HOST` set — it then pipes itself
