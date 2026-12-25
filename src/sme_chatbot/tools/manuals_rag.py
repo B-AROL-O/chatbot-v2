@@ -13,12 +13,12 @@ import threading
 from pathlib import Path
 
 from sme_chatbot import config
+from sme_chatbot.index_params import EMBEDDING_MODEL
 
 logger = logging.getLogger(__name__)
 
 CHROMA_DIR = Path(config.CHROMA_MANUALS_DIR)
 COLLECTION_NAME = config.CHROMA_MANUALS_COLLECTION
-EMBEDDING_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"
 
 # Loaded lazily on first query so importing the module stays cheap.
 _model = None

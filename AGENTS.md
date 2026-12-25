@@ -25,6 +25,7 @@ See `docs/specs/2026-07-02-backend-split-and-docsvc-ingestion-plan.md` for the i
 ```text
 src/sme_chatbot/
 ├── config.py               ← env-driven settings (single source of truth, see .env.example)
+├── index_params.py         ← embedding model and chunk sizes, shared by ingestion and search
 ├── api/
 │   ├── main.py             ← FastAPI app: GET /health, GET /config, POST /chat/message (SSE)
 │   ├── auth.py             ← get_identity(): AUTH_MODE=dev|jwt → RequestIdentity
@@ -103,6 +104,7 @@ Runtime — answering a chat message
 | `src/sme_chatbot/core/llm_api.py` | `LLM_API` switch: `chat_completions` (default) or `responses`. Adapts the `/v1/responses` stream into chat-completions-shaped chunks so `stream_chat`'s loop is the same on both |
 | `src/sme_chatbot/core/domains.py` | `DomainConfig` registry — system prompt + tool definitions per domain (`sample_cdo`, `sample_manuals`, `documents`) |
 | `src/sme_chatbot/config.py` | Single source of truth for env vars — mirrors `.env.example` |
+| `src/sme_chatbot/index_params.py` | Embedding model name, chunk size and overlap: what ingestion and search must agree on. Imports nothing, so neither side pulls in the other |
 | `frontends/gradio_app.py` | Thin Gradio HTTP/SSE client of the backend — no imports from `sme_chatbot`, HTTP only. Its `Content-Security-Policy` keeps an answer from loading images or media from other servers: launch it through `launch_options()` |
 | `src/sme_chatbot/tools/cdo_sql.py` | Read-only SQL executor: sanitizes input (only `SELECT`/`WITH`, blocks writes), opens SQLite in read-only mode, caps at 200 rows; stops a query after `MAX_QUERY_SECONDS` and limits value and result size (ADR-0002) |
 | `src/sme_chatbot/tools/cdo_rag.py` | Chroma semantic search: lazy-loaded embedding model + persistent collection |
@@ -156,6 +158,15 @@ Copy `.env.example` to `.env` and fill in real values — it documents every
 variable, grouped by component (LLM, backend auth, Chroma paths, Gradio
 frontend, DocumentService ingestion, eval, logging, log shipping). At minimum, set
 `LLM_BASE_URL`, `LLM_API_TOKEN`, `LLM_MODEL` for the backend to start.
+
+### Dependency groups
+
+`pyproject.toml` has one group per role: `backend`, `ingest` and `frontend`
+(`retrieval` is shared by the first two), plus `etl` for `db/etl.py` and `dev`
+for the tests. `uv sync` installs them all; for one role only, use
+`uv sync --no-default-groups --group backend`. Add a package to the group of the
+role that imports it. The backend must not import `ingestion/` or `clients/`, not
+even inside a function: `tests/unit/test_role_dependencies.py` checks both.
 
 ### Startup (Docker Compose)
 

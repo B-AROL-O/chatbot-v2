@@ -10,44 +10,10 @@ name = "sme-chatbot"
 version = "0.0.0"
 description = "SME Chatbot: FastAPI backend and Gradio frontend for chatting over a company's own data (RAG + SQL tool calling)"
 requires-python = ">=3.13"
+# Only what every part of the package needs (config.py). The rest is in the
+# dependency groups below, one per role.
 dependencies = [
-    # S3-compatible object store client for sme-ingest-s3 (issue #49); imported
-    # lazily inside clients/s3.py, so the backend never loads it.
-    "boto3>=1.35",
-    "chromadb>=1.0.0",
-    "fastapi>=0.168",
-    "gradio>=6.18.0",
-    "httpx>=0.27",
-    "langfuse>=4.14.0",
-    "msal>=1.37.0",
-    "openai>=2.41.1",
-    "openpyxl>=3.1",
-    # Optional OTLP export of metrics and logs (src/sme_chatbot/telemetry, issue #22).
-    # Already in the lock through langfuse and chromadb; declared here because the
-    # backend imports them itself.
-    "opentelemetry-exporter-otlp-proto-grpc>=1.46",
-    "opentelemetry-exporter-otlp-proto-http>=1.46",
-    # The OTLP logging handler (the SDK's own was removed in 1.46). Released in step with the
-    # SDK: each version pins the SDK's opentelemetry-semantic-conventions release.
-    "opentelemetry-instrumentation-logging>=0.67b1",
-    "opentelemetry-sdk>=1.46",
-    # Checks the Entra ID tokens in api/auth.py. Already in the lock through msal.
-    "pyjwt[crypto]>=2.15",
-    # PyMuPDF 2.x ships the `pymupdf4llm` module inside the `pymupdf` wheel;
-    # the `pymupdf4llm` 2.x distribution on PyPI is an empty shim with no
-    # dependencies, so depending on it alone installs neither module.
-    "pymupdf>=2.0",
-    "pytest>=9.1.1",
-    "python-docx>=1.1",
     "python-dotenv>=1.2.2",
-    "requests>=2.32",
-    "sentence-transformers>=3.0.0",
-    "sse-starlette>=2.1",
-    # Pinned as a direct dependency (transitively required by
-    # sentence-transformers) solely so `[tool.uv.sources]` below can redirect
-    # it to the CPU-only wheel index — see the comment there.
-    "torch>=2.0",
-    "uvicorn>=0.30",
 ]
 
 [project.scripts]
@@ -58,11 +24,69 @@ sme-chatbot-eval-trend = "sme_chatbot.eval.trend:main"
 sme-ingest-docsvc = "sme_chatbot.ingestion.ingest_docsvc:main"
 sme-ingest-s3 = "sme_chatbot.ingestion.ingest_s3:main"
 
+# One group per role, so that each can be installed without the others' packages:
+#   uv sync --no-default-groups --group backend
+# A plain `uv sync` installs them all (default-groups below).
+# tests/unit/test_role_dependencies.py keeps them apart.
 [dependency-groups]
+# Vector stores and embeddings: shared by the backend and the ingestors.
+retrieval = [
+    "chromadb>=1.0.0",
+    "sentence-transformers>=3.0.0",
+    # Pinned as a direct dependency (transitively required by
+    # sentence-transformers) solely so `[tool.uv.sources]` below can redirect
+    # it to the CPU-only wheel index — see the comment there.
+    "torch>=2.0",
+]
+# sme-chatbot-api, and the eval CLIs.
+backend = [
+    { include-group = "retrieval" },
+    "fastapi>=0.168",
+    "httpx>=0.27",
+    "langfuse>=4.14.0",
+    "openai>=2.41.1",
+    # Optional OTLP export of metrics and logs (src/sme_chatbot/telemetry, issue #22).
+    # Already in the lock through langfuse and chromadb; declared here because the
+    # backend imports them itself.
+    "opentelemetry-exporter-otlp-proto-grpc>=1.46",
+    "opentelemetry-exporter-otlp-proto-http>=1.46",
+    # The OTLP logging handler (the SDK's own was removed in 1.46). Released in step with the
+    # SDK: each version pins the SDK's opentelemetry-semantic-conventions release.
+    "opentelemetry-instrumentation-logging>=0.67b1",
+    "opentelemetry-sdk>=1.46",
+    # Checks the Entra ID tokens in api/auth.py.
+    "pyjwt[crypto]>=2.15",
+    "sse-starlette>=2.1",
+    "uvicorn>=0.30",
+]
+# sme-ingest-docsvc, sme-ingest-s3 and ingest_sample_*.py.
+ingest = [
+    { include-group = "retrieval" },
+    # S3-compatible object store client for sme-ingest-s3 (issue #49); imported
+    # lazily inside clients/s3.py.
+    "boto3>=1.35",
+    "httpx>=0.27",
+    "msal>=1.37.0",
+    # PyMuPDF 2.x ships the `pymupdf4llm` module inside the `pymupdf` wheel;
+    # the `pymupdf4llm` 2.x distribution on PyPI is an empty shim with no
+    # dependencies, so depending on it alone installs neither module.
+    "pymupdf>=2.0",
+    "python-docx>=1.1",
+]
+# frontends/gradio_app.py, which imports nothing from sme_chatbot.
+frontend = [
+    "gradio>=6.18.0",
+    "httpx>=0.27",
+]
+# db/etl.py.
+etl = [
+    "openpyxl>=3.1",
+]
 dev = [
     "httpx2>=2.9.1",
-    "pytest>=8.0",
+    "pytest>=9.1.1",
     "pytest-asyncio>=0.24",
+    "pyyaml>=6.0",
     "respx>=0.21",
 ]
 
@@ -78,6 +102,13 @@ testpaths = ["tests"]
 markers = [
     "ratelimit: tests that exercise API rate-limiting behavior",
 ]
+
+[tool.uv]
+default-groups = "all"
+# chromadb requires the Kubernetes client (82 MB) but only its distributed server
+# uses it; the stores here are local directories. The marker is never true, so
+# the package is left out of the lock.
+override-dependencies = ["kubernetes; python_version < '3'"]
 
 # CPU-only PyTorch: sentence-transformers pulls in torch transitively (for the
 # embedding model used by cdo_rag/manuals_rag/docsvc_rag). The default PyPI

@@ -42,9 +42,10 @@ RUN uv sync --frozen --no-dev
 # is baked into the image and first request latency is low. HF_TOKEN is only
 # needed if the model is gated. Builder-stage only - the runtime stage below
 # copies the venv/src, never this ARG, so it never reaches the final image.
+# --no-sync: a plain `uv run` would install the dev group into the venv.
 # hadolint ignore=DL3064
 ARG HF_TOKEN=""
-RUN HF_TOKEN="${HF_TOKEN}" uv run python -c \
+RUN HF_TOKEN="${HF_TOKEN}" uv run --no-sync python -c \
     "from sentence_transformers import SentenceTransformer; \
      SentenceTransformer('paraphrase-multilingual-MiniLM-L12-v2')"
 

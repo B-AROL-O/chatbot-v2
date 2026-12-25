@@ -3,6 +3,14 @@
 Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 [GitHub Releases page](https://github.com/B-AROL-O/chatbot-v2/releases).
 
+## Unreleased
+
+- The Docker image no longer contains the test packages (`pytest`, `respx`, ...)
+  nor the Kubernetes client that `chromadb` asks for, which local stores don't
+  use
+- For developers: `pyproject.toml` has one dependency group per role (`backend`,
+  `ingest`, `frontend`). `uv sync` still installs everything (#80)
+
 ## 2.6.0 — 2026-12-25
 
 New settings are off by default. The entries marked "Changed" can affect an

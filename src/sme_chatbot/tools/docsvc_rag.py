@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from sme_chatbot import config
+from sme_chatbot.index_params import CHUNK_OVERLAP, EMBEDDING_MODEL
 from sme_chatbot.tools.access_filter import build_where
 
 if TYPE_CHECKING:
@@ -44,7 +45,6 @@ logger = logging.getLogger(__name__)
 
 CHROMA_DIR = Path(config.CHROMA_DOCSVC_DIR)
 COLLECTION_NAME = config.CHROMA_DOCSVC_COLLECTION
-EMBEDDING_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"
 
 # Loaded lazily on first query so importing the module stays cheap.
 _model = None
@@ -624,8 +624,6 @@ def _and(*clauses: dict | None) -> dict | None:
 
 def _join_chunks(chunks: list[str]) -> str:
     """Rejoin one page's chunks, dropping the ingestion overlap if present."""
-    from sme_chatbot.ingestion.ingest_docsvc import CHUNK_OVERLAP
-
     text = ""
     for chunk in chunks:
         if text and chunk[:CHUNK_OVERLAP] == text[-CHUNK_OVERLAP:]:
