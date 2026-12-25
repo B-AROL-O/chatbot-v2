@@ -284,6 +284,22 @@ See `TODO.md`:
 | `/attack` | After reaching a conclusion, before delivering it | §6 |
 | `/self-test` | Before sending any substantial answer | final section |
 
+## Releasing
+
+Follow `docs/procedures/release-chatbot.md`. The workflow does not write the
+**Highlights**, and a release is not done without them. Once the run succeeds,
+edit the GitHub Release so that its notes are, in this order:
+
+1. `## Highlights`: the version's whole section of `CHANGELOG.md`, without its
+   heading. Put each paragraph and list item on one line, because GitHub keeps
+   line breaks in release notes.
+2. ``The same notes are in [`CHANGELOG.md`](https://github.com/B-AROL-O/chatbot-v2/blob/chatbotv2/vX.Y.Z/CHANGELOG.md).``
+3. The generated notes, unchanged. **Container image** stays last.
+
+Compare the result with the previous release before calling it complete. Claude
+Code cloud sessions can't edit releases (`403`): there, prepare the full notes
+and ask the user to save them.
+
 ## Relevant Documents
 
 `docs/README.md` is the index of all documentation, organized as:
