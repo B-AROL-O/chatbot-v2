@@ -26,6 +26,9 @@ Changes:
   `gradio` and `ingest`. None has pip or setuid programs, the application can't change
   its own code, and all run with a read-only file system. To build with Docker
   Compose, set `CHATBOT_IMAGE` and `CHATBOT_GRADIO_IMAGE` to two different names (#82)
+- Changed: a release publishes three images with the same version.
+  `ghcr.io/b-arol-o/chatbotv2` is now the backend only; the Gradio frontend is
+  `chatbotv2-gradio` and the ingestion commands are in `chatbotv2-ingest` (#84)
 - For developers: `pyproject.toml` has one dependency group per role (`backend`,
   `ingest`, `frontend`). `uv sync` still installs everything (#80)
 

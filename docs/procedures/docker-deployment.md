@@ -8,8 +8,8 @@ runs the thin Gradio HTTP/SSE client (`frontends/gradio_app.py`). Both use the
 released image, which up to 2.6.0 contains every role.
 
 The root `Dockerfile` (multi-stage, `uv`-based, CPU-only) now builds one image
-per role instead: see [Step 3](#step-3--build-the-images). Releases, Compose and
-the Helm chart move to them in issues #83 and #84.
+per role instead: see [Step 3](#step-3--build-the-images). Releases after 2.6.0
+publish the three images; Compose and the Helm chart move to them in issue #83.
 
 ---
 
