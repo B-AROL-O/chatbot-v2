@@ -280,7 +280,7 @@ def _mount_mcp(app: FastAPI) -> None:
     """
     from sme_chatbot.api.mcp_server import build_mcp_app
 
-    mcp_app, session_manager = build_mcp_app(DOMAINS)
+    mcp_app, session_manager = build_mcp_app(DOMAINS, recorder=_get_recorder)
     app.state.mcp_session_manager = session_manager
     app.mount("", mcp_app)
     logger.info("MCP endpoint enabled at /mcp (AUTH_MODE=%s)", config.AUTH_MODE)

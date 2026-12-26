@@ -66,6 +66,9 @@ class NullRecorder:
     ) -> None:
         pass
 
+    def mcp_request(self, *, method: str, duration_s: float, error_type: str | None = None) -> None:
+        pass
+
 
 NULL_RECORDER = NullRecorder()
 
@@ -222,3 +225,13 @@ class OtelRecorder(NullRecorder):
             value = timings.get(key)
             if isinstance(value, int | float):
                 self._record(spec, value / 1000, stage)
+
+    @_never_raise
+    def mcp_request(self, *, method: str, duration_s: float, error_type: str | None = None) -> None:
+        method = method if method in names.MCP_METHODS else names.MCP_METHOD_OTHER
+        outcome = names.OUTCOME_ERROR if error_type else names.OUTCOME_OK
+        self._record(names.SME_MCP_REQUESTS, 1, {names.SME_MCP_METHOD: method, names.SME_OUTCOME: outcome})
+        attrs = {names.SME_MCP_METHOD: method}
+        if error_type:
+            attrs[names.ERROR_TYPE] = error_type
+        self._record(names.SME_MCP_REQUEST_DURATION, duration_s, attrs)

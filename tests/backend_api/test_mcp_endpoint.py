@@ -409,3 +409,202 @@ def test_tools_results_are_json_text_too(monkeypatch):
     with _client() as client:
         result = _call(client, "search_documents", {"query": "x"})
     assert json.loads(result["content"][0]["text"]) == {"results": []}
+
+
+# ---------------------------------------------------------------------------
+# Resources and prompts (#103)
+# ---------------------------------------------------------------------------
+
+
+def _result(response) -> dict:
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert "result" in body, body
+    return body["result"]
+
+
+def test_the_cdo_schema_is_a_resource():
+    from sme_chatbot.tools.cdo_sql import SCHEMA_DESCRIPTION
+
+    with _client() as client:
+        listed = _result(_rpc(client, "resources/list"))["resources"]
+        read = _result(_rpc(client, "resources/read", {"uri": "cdo://schema"}))
+    assert [r["uri"] for r in listed] == ["cdo://schema"]
+    assert read["contents"][0]["text"] == SCHEMA_DESCRIPTION
+
+
+def test_document_pages_are_a_resource_template():
+    with _client() as client:
+        templates = _result(_rpc(client, "resources/templates/list"))["resourceTemplates"]
+    assert [t["uriTemplate"] for t in templates] == ["docsvc://documents/{filename}/page/{page}"]
+
+
+def test_resources_follow_the_exposed_domains(monkeypatch):
+    monkeypatch.setattr(config, "MCP_ENABLED_DOMAINS", "sample_manuals")
+    with _client() as client:
+        assert _result(_rpc(client, "resources/list"))["resources"] == []
+        assert _result(_rpc(client, "resources/templates/list"))["resourceTemplates"] == []
+        error = _rpc(client, "resources/read", {"uri": "cdo://schema"}).json()["error"]
+    assert error["code"] == -32602
+
+
+def test_a_page_resource_honours_the_identity(seeded_library):
+    from sme_chatbot.api.mcp_server import page_uri
+
+    with _client() as client:
+        allowed = _result(_rpc(client, "resources/read", {"uri": page_uri("manual_a.pdf", 1)}))
+        secret = _rpc(client, "resources/read", {"uri": page_uri("secret.pdf", 1)}).json()
+    assert "47 Nm" in allowed["contents"][0]["text"]
+    assert secret["error"]["code"] == -32602
+
+
+def test_page_uris_round_trip_filenames_with_spaces_and_slashes():
+    from sme_chatbot.api.mcp_server import _PAGE_URI_RE, page_uri
+
+    uri = page_uri("Manuale 90001/IT.pdf", 12)
+    assert uri == "docsvc://documents/Manuale%2090001%2FIT.pdf/page/12"
+    match = _PAGE_URI_RE.match(uri)
+    from urllib.parse import unquote
+
+    assert (unquote(match["filename"]), int(match["page"])) == ("Manuale 90001/IT.pdf", 12)
+
+
+def test_each_exposed_domain_has_its_system_prompt_as_a_prompt():
+    from sme_chatbot.core.domains import DOMAINS
+
+    with _client() as client:
+        names_listed = [p["name"] for p in _result(_rpc(client, "prompts/list"))["prompts"]]
+        got = _result(_rpc(client, "prompts/get", {"name": config.DOCUMENTS_DOMAIN_KEY}))
+        unknown = _rpc(client, "prompts/get", {"name": "nope"}).json()
+    assert names_listed == list(DOMAINS)
+    assert got["messages"][0]["content"]["text"] == DOMAINS[config.DOCUMENTS_DOMAIN_KEY].system_prompt
+    assert unknown["error"]["code"] == -32602
+
+
+def test_a_custom_documents_prompt_file_is_the_prompt(tmp_path, monkeypatch):
+    from sme_chatbot.core import domains
+
+    prompt = tmp_path / "prompt.txt"
+    prompt.write_text("Rispondi solo dai rapporti di assistenza.", encoding="utf-8")
+    custom = domains.build_documents_domain(config.DOCUMENTS_DOMAIN_KEY, "Service Reports", str(prompt))
+    monkeypatch.setitem(domains.DOMAINS, config.DOCUMENTS_DOMAIN_KEY, custom)
+    with _client() as client:
+        got = _result(_rpc(client, "prompts/get", {"name": config.DOCUMENTS_DOMAIN_KEY}))
+    assert got["messages"][0]["content"]["text"] == "Rispondi solo dai rapporti di assistenza."
+
+
+# ---------------------------------------------------------------------------
+# Telemetry (#104)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def mcp_reader(monkeypatch):
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+
+    from sme_chatbot.telemetry.recorder import OtelRecorder
+
+    reader = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[reader])
+    monkeypatch.setattr(config, "OTEL_METRICS_ENABLED", True)
+    # The recorder writes to the in-memory provider above; no global OTLP setup in a test.
+    monkeypatch.setattr(main_mod, "_telemetry_enabled", lambda: False)
+    monkeypatch.setattr(
+        main_mod, "_recorder", OtelRecorder(model="test-model", base_url=config.LLM_BASE_URL, meter_provider=provider)
+    )
+    yield reader
+    provider.shutdown()
+
+
+def _exported(reader) -> dict:
+    data = reader.get_metrics_data()
+    return {m.name: m for rm in data.resource_metrics for sm in rm.scope_metrics for m in sm.metrics}
+
+
+def test_mcp_requests_and_tool_calls_are_measured_with_allowed_labels(mcp_reader, monkeypatch):
+    from sme_chatbot.telemetry import names
+
+    _capture_documents_handler(monkeypatch)
+    with _client() as client:
+        _rpc(client, "tools/list")
+        _call(client, "search_documents", {"query": "segreto 90001"}, headers={"X-User-Id": "alice"})
+        _call(client, "query_cdo_db", {"sql": "DELETE FROM machine"})
+    exported = _exported(mcp_reader)
+
+    requests = {
+        (p.attributes["sme_chatbot.mcp.method"], p.attributes["sme_chatbot.outcome"]): p.value
+        for p in exported["sme_chatbot.mcp.requests"].data.data_points
+    }
+    assert requests == {("tools/list", "ok"): 1, ("tools/call", "ok"): 1, ("tools/call", "error"): 1}
+    tools = {
+        (p.attributes["gen_ai.tool.name"], p.attributes.get("error.type")): p.count
+        for p in exported["gen_ai.execute_tool.duration"].data.data_points
+    }
+    assert tools == {("search_documents", None): 1, ("query_cdo_db", "_OTHER"): 1}
+
+    specs = {spec.name: spec for spec in names.ALL_METRICS}
+    for name in ("sme_chatbot.mcp.requests", "sme_chatbot.mcp.request.duration", "gen_ai.execute_tool.duration"):
+        for point in exported[name].data.data_points:
+            assert set(point.attributes) <= specs[name].attributes
+            assert not {"alice", "segreto 90001"} & {str(v) for v in point.attributes.values()}
+
+
+def test_an_unknown_method_label_is_bounded():
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+
+    from sme_chatbot.telemetry.recorder import OtelRecorder
+
+    reader = InMemoryMetricReader()
+    recorder = OtelRecorder(model="m", base_url="http://x.invalid", meter_provider=MeterProvider(metric_readers=[reader]))
+    recorder.mcp_request(method="made/up-" + "x" * 50, duration_s=0.1)
+    [point] = _exported(reader)["sme_chatbot.mcp.requests"].data.data_points
+    assert point.attributes["sme_chatbot.mcp.method"] == "_OTHER"
+
+
+class _FakeObservation:
+    def __init__(self, log, kwargs):
+        self.log, self.kwargs = log, kwargs
+
+    def __enter__(self):
+        self.log.append(("enter", self.kwargs))
+        return self
+
+    def __exit__(self, *exc):
+        self.log.append(("exit", None))
+
+    def update(self, **kwargs):
+        self.log.append(("update", kwargs))
+
+
+def test_with_langfuse_each_tool_call_is_one_tool_observation(monkeypatch):
+    import langfuse
+
+    log: list = []
+    fake = type("C", (), {"start_as_current_observation": lambda self, **kw: _FakeObservation(log, kw)})()
+    monkeypatch.setattr(config, "LANGFUSE_ENABLED", True)
+    monkeypatch.setattr(langfuse, "get_client", lambda: fake)
+    _capture_documents_handler(monkeypatch)
+    with _client() as client:
+        _call(client, "search_documents", {"query": "coppia"}, headers={"X-User-Id": "alice"})
+    (enter, opened), (update, output), (leave, _) = log
+    assert (enter, update, leave) == ("enter", "update", "exit")
+    assert opened["name"] == "mcp.search_documents"
+    assert opened["as_type"] == "tool"
+    assert opened["input"] == {"query": "coppia"}
+    assert opened["metadata"]["user_id"] == "alice"
+    assert json.loads(output["output"]) == {"results": []}
+
+
+def test_a_langfuse_failure_never_fails_the_tool_call(monkeypatch):
+    import langfuse
+
+    def _broken():
+        raise RuntimeError("langfuse down")
+
+    monkeypatch.setattr(config, "LANGFUSE_ENABLED", True)
+    monkeypatch.setattr(langfuse, "get_client", _broken)
+    _capture_documents_handler(monkeypatch)
+    with _client() as client:
+        assert _call(client, "search_documents", {"query": "x"})["isError"] is False

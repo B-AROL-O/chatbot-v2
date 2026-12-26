@@ -11,15 +11,25 @@ token gets a 401 pointing at the Protected Resource Metadata. ``AUTH_MODE=dev``:
 ``X-User-Id`` is trusted as sent. Either way a tool sees only the ``RequestIdentity``, and
 the documents domain's dispatcher is bound to it per call, as ``documents_domain_for`` does
 for a chat: ``access_filter`` stays the gate, so no argument can widen access.
+
+Besides tools: document pages as resources (``docsvc://documents/{filename}/page/{page}``,
+read through ``read_pages`` under the same identity), the CDO schema as a resource, and each
+exposed domain's system prompt as a prompt. Every request is counted in the metrics recorder
+(``sme_chatbot.mcp.*``, each tool call also in ``gen_ai.execute_tool.duration``), and with
+``LANGFUSE_ENABLED`` each tool call is one Langfuse ``tool`` observation.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable
+import re
+import time
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any
+from urllib.parse import quote, unquote
 
 import anyio
 from fastapi import HTTPException
@@ -30,12 +40,15 @@ from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.shared.exceptions import MCPError
 from starlette.applications import Starlette
 
 from sme_chatbot import config
 from sme_chatbot.api import auth
 from sme_chatbot.core.domains import DomainConfig, enabled_keys, make_documents_dispatch
 from sme_chatbot.core.events import RequestIdentity
+from sme_chatbot.telemetry import names as metric_names
+from sme_chatbot.telemetry.recorder import NULL_RECORDER, NullRecorder, error_type_of
 
 logger = logging.getLogger(__name__)
 
@@ -154,10 +167,124 @@ def tool_result(raw: str) -> types.CallToolResult:
     )
 
 
-def build_server(domains: dict[str, DomainConfig]) -> Server:
-    """The low-level MCP server listing and running the tools of ``domains``."""
+# --- Resources and prompts -----------------------------------------------------
+
+PAGE_URI_TEMPLATE = "docsvc://documents/{filename}/page/{page}"
+_PAGE_URI_RE = re.compile(r"^docsvc://documents/(?P<filename>[^/]+)/page/(?P<page>\d+)$")
+CDO_SCHEMA_URI = "cdo://schema"
+CDO_DOMAIN_KEY = "sample_cdo"
+
+
+def page_uri(filename: str, page: int) -> str:
+    """The resource URI of one page of a document, as ``PAGE_URI_TEMPLATE`` expands it."""
+    return PAGE_URI_TEMPLATE.format(filename=quote(filename, safe=""), page=page)
+
+
+def _not_found(uri: str) -> MCPError:
+    return MCPError(types.INVALID_PARAMS, "Resource not found", {"uri": uri})
+
+
+def _read_page(uri: str, filename: str, page: int, identity: RequestIdentity) -> types.ReadResourceResult:
+    """One page through ``read_pages``: a page the caller may not see reads as not found."""
+    from sme_chatbot.tools.docsvc_rag import read_pages
+
+    result = read_pages(filename, [page], identity=identity)
+    hits = result.get("results") or []
+    if not hits:
+        raise _not_found(uri)
+    text = "\n\n".join(hit.get("text", "") for hit in hits)
+    return types.ReadResourceResult(contents=[types.TextResourceContents(uri=uri, mime_type="text/markdown", text=text)])
+
+
+def _prompt_name(domain: DomainConfig) -> str:
+    return domain.key
+
+
+# --- Telemetry --------------------------------------------------------------------
+
+
+@contextmanager
+def _tool_observation(name: str, domain_key: str, user_id: str | None, arguments: dict) -> Iterator[Callable[[str], None]]:
+    """One Langfuse ``tool`` observation around a tool call, when ``LANGFUSE_ENABLED``.
+
+    Yields a setter for the result. No LLM runs, so there is no generation. Langfuse is
+    imported only when enabled, and a Langfuse failure never fails the call.
+    """
+    if not config.LANGFUSE_ENABLED:
+        yield lambda _raw: None
+        return
+    try:
+        from langfuse import get_client
+
+        manager = get_client().start_as_current_observation(
+            name=f"mcp.{name}",
+            as_type="tool",
+            input=arguments,
+            metadata={"domain": domain_key, "user_id": user_id, "surface": "mcp"},
+        )
+        observation = manager.__enter__()
+    except Exception:  # broad on purpose: tracing is never worth failing a tool call
+        logger.warning("mcp: Langfuse observation unavailable; the call goes on untraced", exc_info=True)
+        yield lambda _raw: None
+        return
+
+    def _set(raw: str) -> None:
+        try:
+            observation.update(output=raw[:_TRACE_OUTPUT_CHARS])
+        except Exception:  # broad on purpose, as above
+            logger.warning("mcp: could not record the Langfuse output", exc_info=True)
+
+    try:
+        yield _set
+    finally:
+        try:
+            manager.__exit__(None, None, None)
+        except Exception:  # broad on purpose, as above
+            logger.warning("mcp: could not close the Langfuse observation", exc_info=True)
+
+
+# Langfuse keeps whole tool outputs; a read_pages of four dense pages is enough to see.
+_TRACE_OUTPUT_CHARS = 20_000
+
+Handler = Callable[[ServerRequestContext, Any], Awaitable[Any]]
+
+
+def _measured(method: str, handler: Handler, recorder: Callable[[], NullRecorder]) -> Handler:
+    """``handler``, reporting each request's duration and outcome as ``sme_chatbot.mcp.*``."""
+
+    async def _wrapped(ctx: ServerRequestContext, params: Any) -> Any:
+        started = time.perf_counter()
+        error_type: str | None = None
+        try:
+            result = await handler(ctx, params)
+        except BaseException as exc:
+            error_type = error_type_of(exc)
+            raise
+        else:
+            if getattr(result, "is_error", False):
+                error_type = metric_names.ERROR_TYPE_OTHER
+            return result
+        finally:
+            recorder().mcp_request(method=method, duration_s=time.perf_counter() - started, error_type=error_type)
+
+    return _wrapped
+
+
+# --- The server ---------------------------------------------------------------------
+
+
+def build_server(
+    domains: dict[str, DomainConfig], recorder: Callable[[], NullRecorder] = lambda: NULL_RECORDER
+) -> Server:
+    """The low-level MCP server for ``domains``: tools, resources and prompts.
+
+    ``recorder`` returns the metrics recorder (the API's lazily built one); a no-op by default.
+    """
     tools = build_tools(domains)
     listed = types.ListToolsResult(tools=[entry.tool for entry in tools.values()])
+    documents_exposed = config.DOCUMENTS_DOMAIN_KEY in domains
+    cdo_exposed = CDO_DOMAIN_KEY in domains
+    prompts = {_prompt_name(domain): domain for domain in domains.values()}
 
     async def list_tools(_ctx: ServerRequestContext, _params: types.PaginatedRequestParams | None) -> types.ListToolsResult:
         return listed
@@ -173,13 +300,107 @@ def build_server(domains: dict[str, DomainConfig]) -> Server:
             return tool_result(json.dumps({"error": "Not authenticated"}))
         dispatch = dispatcher_for(domains[entry.domain_key], identity)
         arguments = dict(params.arguments or {})
-        # The tools block (embedding, Chroma, SQLite): run them off the event loop, as the
-        # chat endpoint runs on the threadpool, so /health keeps answering meanwhile.
-        raw = await anyio.to_thread.run_sync(dispatch, params.name, arguments)
-        logger.info(
-            "mcp/tools/call tool=%s domain=%s user_id=%s", params.name, entry.domain_key, identity.user_id
+        started = time.perf_counter()
+        with _tool_observation(params.name, entry.domain_key, identity.user_id, arguments) as set_output:
+            # The tools block (embedding, Chroma, SQLite): run them off the event loop, as the
+            # chat endpoint runs on the threadpool, so /health keeps answering meanwhile.
+            raw = await anyio.to_thread.run_sync(dispatch, params.name, arguments)
+            set_output(raw)
+        result = tool_result(raw)
+        recorder().tool_call(
+            name=params.name,
+            duration_s=time.perf_counter() - started,
+            error_type=metric_names.ERROR_TYPE_OTHER if result.is_error else None,
         )
-        return tool_result(raw)
+        logger.info(
+            "mcp/tools/call tool=%s domain=%s user_id=%s ok=%s",
+            params.name,
+            entry.domain_key,
+            identity.user_id,
+            not result.is_error,
+        )
+        return result
+
+    async def list_resources(
+        _ctx: ServerRequestContext, _params: types.PaginatedRequestParams | None
+    ) -> types.ListResourcesResult:
+        resources = []
+        if cdo_exposed:
+            resources.append(
+                types.Resource(
+                    name="cdo-schema",
+                    title="CDO database schema",
+                    uri=CDO_SCHEMA_URI,
+                    description="Tables, columns and join keys of the CDO database that query_cdo_db reads.",
+                    mime_type="text/plain",
+                )
+            )
+        return types.ListResourcesResult(resources=resources)
+
+    async def list_resource_templates(
+        _ctx: ServerRequestContext, _params: types.PaginatedRequestParams | None
+    ) -> types.ListResourceTemplatesResult:
+        templates = []
+        if documents_exposed:
+            templates.append(
+                types.ResourceTemplate(
+                    name="document-page",
+                    title="Document page",
+                    uri_template=PAGE_URI_TEMPLATE,
+                    description=(
+                        "One whole PDF page of a document in the library, by the `filename` and `page` "
+                        "a search_documents result reports. Only documents you may see are found."
+                    ),
+                    mime_type="text/markdown",
+                )
+            )
+        return types.ListResourceTemplatesResult(resource_templates=templates)
+
+    async def read_resource(ctx: ServerRequestContext, params: types.ReadResourceRequestParams) -> types.ReadResourceResult:
+        uri = str(params.uri)
+        if cdo_exposed and uri == CDO_SCHEMA_URI:
+            from sme_chatbot.tools.cdo_sql import SCHEMA_DESCRIPTION
+
+            return types.ReadResourceResult(
+                contents=[types.TextResourceContents(uri=uri, mime_type="text/plain", text=SCHEMA_DESCRIPTION)]
+            )
+        match = _PAGE_URI_RE.match(uri)
+        if documents_exposed and match:
+            try:
+                identity = identity_of(ctx.request)
+            except PermissionError as exc:
+                raise _not_found(uri) from exc
+            filename, page = unquote(match["filename"]), int(match["page"])
+            return await anyio.to_thread.run_sync(_read_page, uri, filename, page, identity)
+        raise _not_found(uri)
+
+    async def list_prompts(_ctx: ServerRequestContext, _params: types.PaginatedRequestParams | None) -> types.ListPromptsResult:
+        return types.ListPromptsResult(
+            prompts=[
+                types.Prompt(
+                    name=name,
+                    title=domain.title,
+                    description=f"The {domain.title}'s instructions: how to use its tools and cite sources.",
+                )
+                for name, domain in prompts.items()
+            ]
+        )
+
+    async def get_prompt(_ctx: ServerRequestContext, params: types.GetPromptRequestParams) -> types.GetPromptResult:
+        domain = prompts.get(params.name)
+        if domain is None:
+            raise MCPError(types.INVALID_PARAMS, f"Unknown prompt: {params.name}")
+        return types.GetPromptResult(
+            description=f"The {domain.title}'s instructions",
+            # MCP prompts carry user and assistant messages only: the system prompt is sent as
+            # the user's opening instructions.
+            messages=[
+                types.PromptMessage(role="user", content=types.TextContent(type="text", text=domain.system_prompt))
+            ],
+        )
+
+    def measured(method: str, handler: Handler) -> Handler:
+        return _measured(method, handler, recorder)
 
     return Server(
         SERVER_NAME,
@@ -187,8 +408,13 @@ def build_server(domains: dict[str, DomainConfig]) -> Server:
         title="SME Chatbot",
         instructions=INSTRUCTIONS,
         get_tool_input_schema=lambda name: tools[name].tool.input_schema if name in tools else None,
-        on_list_tools=list_tools,
-        on_call_tool=call_tool,
+        on_list_tools=measured("tools/list", list_tools),
+        on_call_tool=measured("tools/call", call_tool),
+        on_list_resources=measured("resources/list", list_resources),
+        on_list_resource_templates=measured("resources/templates/list", list_resource_templates),
+        on_read_resource=measured("resources/read", read_resource),
+        on_list_prompts=measured("prompts/list", list_prompts),
+        on_get_prompt=measured("prompts/get", get_prompt),
     )
 
 
@@ -230,13 +456,15 @@ def transport_security(allowed_hosts: str) -> TransportSecuritySettings:
     )
 
 
-def build_mcp_app(domains: dict[str, DomainConfig]) -> tuple[Starlette, StreamableHTTPSessionManager]:
+def build_mcp_app(
+    domains: dict[str, DomainConfig], recorder: Callable[[], NullRecorder] = lambda: NULL_RECORDER
+) -> tuple[Starlette, StreamableHTTPSessionManager]:
     """The MCP ASGI app (``/mcp``, and the RFC 9728 metadata in jwt mode) and its session manager.
 
     The caller mounts the app and runs ``session_manager.run()`` in its own lifespan: a
     mounted app's lifespan is not run by its parent.
     """
-    server = build_server(exposed_domains(domains, config.MCP_ENABLED_DOMAINS))
+    server = build_server(exposed_domains(domains, config.MCP_ENABLED_DOMAINS), recorder)
     jwt_mode = config.AUTH_MODE != "dev"
     auth_settings = (
         AuthSettings(
