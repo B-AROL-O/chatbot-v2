@@ -3,24 +3,26 @@
 Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 [GitHub Releases page](https://github.com/B-AROL-O/chatbot-v2/releases).
 
-## Unreleased
+## 2.7.0 — 2026-12-26
 
 There is now one image per role instead of one for everything. The data stays as
-it is: nothing needs reindexing.
+it is: nothing needs reindexing. The entries marked "Changed" can affect an
+existing deployment: read them before upgrading.
 
 When you upgrade with Docker Compose:
 
 1. Copy the new `docker-compose.yml` to every host.
 2. If `.env` sets `CHATBOT_IMAGE=ghcr.io/b-arol-o/chatbotv2:<version>`, replace that
-   line with `CHATBOT_VERSION=<new version>`. `CHATBOT_IMAGE` now sets the backend's
-   image only.
+   line with `CHATBOT_VERSION=2.7.0`. `CHATBOT_IMAGE` now sets the backend's image
+   only.
 3. Run `docker compose pull`, then `docker compose up -d`.
 4. In your cron jobs and scripts, run ingestion with `chatbot-ingest` instead of
    `chatbot-api`: `docker compose run --rm chatbot-ingest sme-ingest-docsvc`. On the
    backend's image it stops with `No module named 'pymupdf4llm'`.
 
-With the Helm chart: change an `image.tag` pinned to 2.6.0 or older. If you set
-`image.repository`, set `gradio.image.repository` and `ingestion.image.repository` too.
+With the Helm chart: set `image.tag` to `2.7.0`. Chart 0.6.0 deploys the pre-release
+2.7.0-rc.1 by default, and refuses 2.6.0 and older. If you set `image.repository`, set
+`gradio.image.repository` and `ingestion.image.repository` too.
 
 If you run the images yourself, with `docker run` or another tool: use
 `chatbotv2-gradio` for the Gradio frontend and `chatbotv2-ingest` for ingestion.
@@ -39,17 +41,19 @@ Changes:
 
 - Changed: the embedding model and the reranker run on ONNX Runtime, and PyTorch
   is gone. The vectors are the same, so nothing needs reindexing. The backend loads
-  the embedding model once instead of once per domain. After a search it uses about
-  570 MB of memory instead of 1,330 MB, on a small test store (#81)
-- The Docker image no longer contains the test packages (`pytest`, `respx`, ...)
-  nor the Kubernetes client that `chromadb` asks for, which local stores don't
-  use
+  the embedding model once instead of once per domain. On a small test store, it uses
+  about 570 MB of memory after a search instead of 1,330 MB, and the first search takes
+  1.3 s instead of 7 s. Embedding during ingestion is slower: 1.9 s instead of 1.4 s
+  for 100 chunks (#81)
+- The images no longer contain the test packages (`pytest`, `respx`, ...) nor the
+  Kubernetes client that `chromadb` asks for, which local stores don't use (#80)
 - Changed: the `Dockerfile` builds one image per role: `backend` (the default),
   `gradio` and `ingest`. None has pip or setuid programs, the application can't change
   its own code, and all run with a read-only file system (#82)
 - Changed: a release publishes three images with the same version.
   `ghcr.io/b-arol-o/chatbotv2` is now the backend only; the Gradio frontend is
-  `chatbotv2-gradio` and the ingestion commands are in `chatbotv2-ingest` (#84)
+  `chatbotv2-gradio` and the ingestion commands are in `chatbotv2-ingest`. A host that
+  runs all three needs 2.8 GB of disk for them instead of 3.9 GB (#84)
 - Changed: Docker Compose runs each role from its own image, with a read-only file
   system and no capabilities. `CHATBOT_VERSION` sets the version of all three. The new
   `chatbot-ingest` service runs ingestion on request. The backend no longer gets the
@@ -62,6 +66,8 @@ Changes:
   documents at best by keyword (#85)
 - For developers: `pyproject.toml` has one dependency group per role (`backend`,
   `ingest`, `frontend`). `uv sync` still installs everything (#80)
+- For maintainers: the release notes start with the version's section of this file, and
+  a stable release stops without one (#88)
 
 ## 2.6.0 — 2026-12-25
 
