@@ -237,6 +237,13 @@ caller, so the chart refuses an ingress path to `api` unless
 [`ci/api-only-values.yaml`](../../charts/chatbotv2/ci/api-only-values.yaml) is
 an example.
 
+**The MCP endpoint** (`config.MCP_ENABLED`) is served by the api at `/mcp`,
+with its OAuth metadata under `/.well-known/oauth-protected-resource`: route
+both to `api`, and list the ingress host in `config.MCP_ALLOWED_HOSTS`, or
+every MCP request gets `421`. The chart refuses to render without it, and in
+jwt mode without `config.MCP_RESOURCE_URL`. Setup and the Entra side:
+[`mcp-server.md`](mcp-server.md).
+
 ---
 
 ## Upgrading and rolling back

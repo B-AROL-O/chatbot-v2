@@ -50,6 +50,8 @@ path.
   chatbot stack with Docker Compose
 - [`procedures/kubernetes-deployment.md`](procedures/kubernetes-deployment.md) —
   deploy to Kubernetes with the Helm chart in `charts/chatbotv2/`
+- [`procedures/mcp-server.md`](procedures/mcp-server.md) — let MCP clients
+  (Claude Code, Claude Desktop, VS Code) call the retrieval tools at `/mcp`
 - [`procedures/docsvc-ingestion.md`](procedures/docsvc-ingestion.md) — run the
   DocumentService ingestion pipeline, incl. `--backfill-tags`
 - [`procedures/release-chatbot.md`](procedures/release-chatbot.md) — cut a chatbot
