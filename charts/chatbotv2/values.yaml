@@ -2,10 +2,15 @@
 # Default values for the chatbotv2 chart.
 # Install guide and the full reference: docs/procedures/kubernetes-deployment.md
 
+# One image per role. This one is the backend's; the frontend's and the
+# ingestor's are gradio.image and ingestion.image below.
 image:
   repository: ghcr.io/b-arol-o/chatbotv2
-  # Empty = the chart's appVersion, i.e. the release this chart version ships.
+  # Release to deploy, for all three images. Empty = the chart's appVersion, i.e.
+  # the release this chart version ships. Must be newer than 2.6.0: up to then
+  # one image ran every role.
   tag: ""
+  # For all three images.
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []
@@ -42,12 +47,13 @@ config: {}
 #  MCP_OAUTH_SCOPES: api://my-app/access_as_user
 #  MCP_ALLOWED_HOSTS: chatbot.example.com
 
-# Secret settings (LLM_API_TOKEN, DOCSVC_READ_CLIENT_SECRET,
-# LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, HF_TOKEN, and the OTLP exporter's
-# OTEL_EXPORTER_OTLP_HEADERS / _METRICS_HEADERS / _LOGS_HEADERS, which carry
-# the collector's credentials). Either the chart creates
-# a Secret from `secrets`, or `existingSecret` names one you manage, holding
-# the same keys. Not both.
+# Secret settings (LLM_API_TOKEN, DOCSVC_READ_CLIENT_SECRET, S3_ACCESS_KEY_ID,
+# S3_SECRET_ACCESS_KEY, LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, HF_TOKEN, and
+# the OTLP exporter's OTEL_EXPORTER_OTLP_HEADERS / _METRICS_HEADERS /
+# _LOGS_HEADERS, which carry the collector's credentials). Either the chart
+# creates a Secret from `secrets`, or `existingSecret` names one you manage,
+# holding the same keys. Not both. DOCSVC_* and S3_* reach the ingestion job
+# only, the others the backend only.
 secrets: {}
 #  LLM_API_TOKEN: changeme
 existingSecret: ""
@@ -84,6 +90,7 @@ api:
   # stores are files on disk, one copy per volume.
   replicaCount: 1
   service:
+    # Any other type (NodePort, LoadBalancer) requires AUTH_MODE=jwt.
     type: ClusterIP
     port: 8000
   resources: {}
@@ -128,17 +135,35 @@ api:
 
 gradio:
   enabled: true
+  image:
+    repository: ghcr.io/b-arol-o/chatbotv2-gradio
+    # Empty = image.tag, then the chart's appVersion.
+    tag: ""
+  # Must stay 1 with `auth` below: a login is known only to the replica that
+  # took it.
   replicaCount: 1
   # Page heading (GRADIO_TITLE). Empty = "SME Chatbot".
   title: ""
   # Sent as X-User-Id on every chat request (GRADIO_USER_ID).
   userId: ""
+  # Login every visitor must enter (GRADIO_AUTH_USERNAME / _PASSWORD). One
+  # username and password shared by everyone, with no lockout after failed
+  # tries: a basic gate, not a login per user. Use a long random password and
+  # TLS at the ingress. Either the chart creates a Secret from `password`, or
+  # `existingSecret` names one you manage, holding the key
+  # GRADIO_AUTH_PASSWORD. Only the frontend reads it, never the backend.
+  auth:
+    username: ""
+    password: ""
+    existingSecret: ""
   # Other frontend settings, as environment variables. The backend URL, the
   # server address and CHATBOT_SHARE are set by the chart, and so are
   # ENABLED_DOMAINS and DOCUMENTS_DOMAIN_KEY when `config` sets them, so the
   # frontend's fallback domain list matches the backend.
   config: {}
   service:
+    # The frontend has no login: with NodePort or LoadBalancer, whoever reaches
+    # it can query every document. See `ingress` below.
     type: ClusterIP
     port: 7860
   resources: {}
@@ -156,7 +181,15 @@ gradio:
 # docs/procedures/kubernetes-deployment.md "Ingesting documents".
 ingestion:
   enabled: false
-  # Arguments of sme-ingest-docsvc, e.g. ["--limit", "5"].
+  image:
+    repository: ghcr.io/b-arol-o/chatbotv2-ingest
+    # Empty = image.tag, then the chart's appVersion.
+    tag: ""
+  # The ingestor to run: ["sme-ingest-docsvc"] (DocumentService) or
+  # ["sme-ingest-s3"] (an S3-compatible bucket: set the S3_* settings in
+  # `config` and S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY in `secrets`).
+  command: ["sme-ingest-docsvc"]
+  # Its arguments, e.g. ["--limit", "5"], or ["--prune"].
   args: []
   resources: {}
   nodeSelector: {}

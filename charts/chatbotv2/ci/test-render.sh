@@ -2,7 +2,7 @@
 # Render-time checks of the chatbotv2 chart: what kubeconform cannot see.
 # Invalid values must fail the render with a message naming the value to fix,
 # and the rendered objects must keep the chart's promises (secrets only in
-# Secrets, no secrets in the frontend, the update strategy the volume needs).
+# Secrets, no backend secrets in the frontend, the update strategy the volume needs).
 #
 # Usage: charts/chatbotv2/ci/test-render.sh   (needs helm on PATH)
 set -euo pipefail
@@ -41,6 +41,13 @@ expect_no_match() {
   if grep -qE -- "$2" <<<"$3"; then fail "$1"; else pass "$1"; fi
 }
 
+# expect_images <description> <every image, sorted, space-separated> <rendered text>
+expect_images() {
+  local got
+  got="$(sed -nE 's/^ +image: "(.*)"$/\1/p' <<<"$3" | LC_ALL=C sort -u | paste -sd' ')"
+  if [[ "$got" == "$2" ]]; then pass "$1"; else fail "$1: got $got"; fi
+}
+
 echo "== invalid values fail the render"
 expect_error "no values" "llm.baseUrl is required"
 expect_error "no model" "llm.model is required" --set llm.baseUrl=http://x
@@ -50,12 +57,35 @@ expect_error "secret in config" "config.LLM_API_TOKEN is a secret" \
   -f "$MIN" --set config.LLM_API_TOKEN=t
 expect_error "LLM_MODEL in config" "set it with llm.baseUrl / llm.model" \
   -f "$MIN" --set config.LLM_MODEL=m
+expect_error "S3 secret in config" "config.S3_SECRET_ACCESS_KEY is a secret" \
+  -f "$MIN" --set config.S3_SECRET_ACCESS_KEY=s
 expect_error "OTLP credentials in config" "config.OTEL_EXPORTER_OTLP_HEADERS is a secret" \
   -f "$MIN" --set config.OTEL_EXPORTER_OTLP_HEADERS=Authorization=x
 expect_error "secret in gradio.config" "gradio.config.HF_TOKEN is a secret" \
   -f "$MIN" --set gradio.config.HF_TOKEN=t
 expect_error "CHATBOT_SHARE in gradio.config" "gradio.config.CHATBOT_SHARE is set by the chart" \
   -f "$MIN" --set gradio.config.CHATBOT_SHARE=true
+expect_error "login in gradio.config" "GRADIO_AUTH_PASSWORD: set the frontend's login with gradio.auth" \
+  -f "$MIN" --set gradio.config.GRADIO_AUTH_PASSWORD=p
+expect_error "login password in the backend's secrets" "GRADIO_AUTH_PASSWORD: set the frontend's login with gradio.auth" \
+  -f "$MIN" --set secrets.GRADIO_AUTH_PASSWORD=p
+expect_error "login username without a password" "gradio.auth.username needs a password" \
+  -f "$MIN" --set gradio.auth.username=u
+expect_error "login password without a username" "need gradio.auth.username" \
+  -f "$MIN" --set gradio.auth.password=p
+expect_error "login password twice" "gradio.auth.password or gradio.auth.existingSecret, not both" \
+  -f "$MIN" --set gradio.auth.username=u --set gradio.auth.password=p --set gradio.auth.existingSecret=s
+LOGIN=(--set gradio.auth.username=u --set gradio.auth.password=p)
+expect_error "login with 2 frontend replicas" "gradio.auth needs gradio.replicaCount: 1" \
+  -f "$MIN" "${LOGIN[@]}" --set gradio.replicaCount=2
+for tag in 2.6.0 v2.4.0 2.5 2.6.0-rc1; do
+  expect_error "release $tag, which has no frontend image" "chatbotv2-gradio:$tag does not exist" \
+    -f "$MIN" --set-string image.tag="$tag"
+done
+expect_error "gradio.image.tag from a release without that image" "chatbotv2-gradio:2.6.0 does not exist" \
+  -f "$MIN" --set gradio.image.tag=2.6.0
+expect_error "release 2.6.0, which has no ingestion image" "chatbotv2-ingest:2.6.0 does not exist" \
+  -f "$MIN" --set gradio.enabled=false --set ingestion.enabled=true --set image.tag=2.6.0
 expect_error "prompt twice" "documentsDomain.systemPrompt or config.DOCUMENTS_SYSTEM_PROMPT_FILE" \
   -f "$MIN" --set documentsDomain.systemPrompt=p --set config.DOCUMENTS_SYSTEM_PROMPT_FILE=/p
 expect_error "2 replicas on ReadWriteOnce" "needs persistence.accessModes to include ReadWriteMany" \
@@ -72,6 +102,11 @@ expect_error "gradio with AUTH_MODE=jwt" "the Gradio frontend sends no bearer to
 expect_error "ingress to the api in dev mode (default)" 'routes to the api, but config.AUTH_MODE is "dev"' \
   -f "$MIN" --set ingress.enabled=true --set 'ingress.hosts[0].host=h' \
   --set 'ingress.hosts[0].paths[0].path=/' --set 'ingress.hosts[0].paths[0].backend=api'
+for type in LoadBalancer NodePort; do
+  expect_error "api Service of type $type in dev mode (default)" \
+    "api.service.type=$type makes the api reachable" \
+    -f "$MIN" --set api.service.type="$type"
+done
 
 API="$CHART/ci/api-only-values.yaml"
 expect_error "MCP in jwt mode without MCP_RESOURCE_URL" "needs config.MCP_RESOURCE_URL" \
@@ -84,8 +119,8 @@ expect_error "MCP behind an ingress host missing from MCP_ALLOWED_HOSTS" \
 echo "== defaults (minimal values)"
 out="$(render -f "$MIN")"
 app_version="$(sed -n 's/^appVersion: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$CHART/Chart.yaml")"
-expect_match "image tag defaults to appVersion $app_version" \
-  "image: \"ghcr.io/b-arol-o/chatbotv2:$app_version\"" "$out"
+expect_images "default images, tagged with appVersion $app_version" \
+  "ghcr.io/b-arol-o/chatbotv2-gradio:$app_version ghcr.io/b-arol-o/chatbotv2:$app_version" "$out"
 expect_match "ReadWriteOnce volume: Recreate strategy" "type: Recreate" "$out"
 expect_match "claim kept on uninstall" "helm.sh/resource-policy: keep" "$out"
 expect_no_match "no Secret without secrets" "^kind: Secret$" "$out"
@@ -95,6 +130,25 @@ expect_match "runs as uid 1000" "runAsUser: 1000" "$out"
 expect_match "frontend never shares publicly" 'name: CHATBOT_SHARE[[:space:]]+value: "false"' \
   "$(tr '\n' ' ' <<<"$out")"
 expect_no_match "no ingestion CronJob by default" "^kind: CronJob$" "$out"
+
+echo "== one image per role"
+ALL=(-f "$MIN" --set ingestion.enabled=true)
+THREE="ghcr.io/b-arol-o/chatbotv2-gradio:9.0.0 ghcr.io/b-arol-o/chatbotv2-ingest:9.0.0 ghcr.io/b-arol-o/chatbotv2:9.0.0"
+expect_images "image.tag sets the version of the three images" \
+  "$THREE" \
+  "$(render "${ALL[@]}" --set image.tag=9.0.0)"
+expect_images "each image can be replaced" "r/a:1 r/g:2 r/i:3" \
+  "$(render "${ALL[@]}" --set image.repository=r/a --set-string image.tag=1 \
+    --set gradio.image.repository=r/g --set-string gradio.image.tag=2 \
+    --set ingestion.image.repository=r/i --set-string ingestion.image.tag=3)"
+for part in api-deployment:chatbotv2 gradio-deployment:chatbotv2-gradio ingestion-cronjob:chatbotv2-ingest; do
+  expect_images "${part%:*} runs ${part#*:}" "ghcr.io/b-arol-o/${part#*:}:9.0.0" \
+    "$(render "${ALL[@]}" --set image.tag=9.0.0 --show-only "templates/${part%:*}.yaml")"
+done
+# What `helm upgrade --reuse-values` leaves from a chart older than 0.6.0.
+expect_images "renders without gradio.image and ingestion.image in the values" \
+  "$THREE" \
+  "$(render "${ALL[@]}" --set image.tag=9.0.0 --set gradio.image=null --set ingestion.image=null)"
 
 echo "== full values"
 out="$(render -f "$FULL")"
@@ -122,15 +176,39 @@ expect_match "extra volume mounted in the backend" "mountPath: /etc/otlp-tls" "$
 expect_match "prompt file points at the mounted prompt" \
   'DOCUMENTS_SYSTEM_PROMPT_FILE: "/etc/chatbotv2/prompt/documents.txt"' "$configmaps"
 expect_match "ingestion is a suspended CronJob" "suspend: true" "$out"
+expect_match "ingestion runs sme-ingest-docsvc by default" 'sme-ingest-docsvc' "$out"
+s3="$(render -f "$FULL" --set 'ingestion.command[0]=sme-ingest-s3' --show-only templates/ingestion-cronjob.yaml)"
+expect_match "ingestion command is configurable" '^ +- sme-ingest-s3$' "$s3"
+expect_no_match "only the chosen ingestor runs" 'sme-ingest-docsvc' "$s3"
+# blank <rendered text>: the variables set to "", which hide the Secret's
+blank() { tr '\n' ' ' <<<"$1" | grep -oE 'name: [A-Z0-9_]+ +value: ""' | awk '{print $2}' | LC_ALL=C sort | paste -sd' '; }
+INGEST_KEYS="DOCSVC_READ_CLIENT_SECRET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY"
+job="$(helm template t "$CHART" -f "$FULL" --show-only templates/ingestion-cronjob.yaml)"
+own="$(render -f "$MIN" --set existingSecret=mine --show-only templates/api-deployment.yaml)"
+for case in "the chart's Secret:$api" "existingSecret:$own"; do
+  if [[ "$(blank "${case#*:}")" == "$INGEST_KEYS" ]]; then
+    pass "backend gets no ingestion credentials from ${case%%:*}"
+  else
+    fail "backend gets no ingestion credentials from ${case%%:*}: blank are $(blank "${case#*:}")"
+  fi
+done
+expect_match "ingestion gets no LLM token" 'LLM_API_TOKEN' "$(blank "$job")"
+expect_no_match "ingestion keeps its own credentials" 'DOCSVC|S3_' "$(blank "$job")"
 
 echo "== api only, AUTH_MODE=jwt"
 out="$(render -f "$CHART/ci/api-only-values.yaml")"
 expect_no_match "no frontend" "app.kubernetes.io/component: gradio" "$out"
 expect_match "ingress routes to the api" "name: t-chatbotv2-api" "$out"
+out="$(render -f "$CHART/ci/api-only-values.yaml" --set api.service.type=LoadBalancer --show-only templates/api-service.yaml)"
+expect_match "with jwt the api Service may be a LoadBalancer" "type: LoadBalancer" "$out"
 notes="$(helm install t "$CHART" --dry-run=client -f "$FULL" 2>&1)"
 expect_match "install notes warn about the unauthenticated frontend" "has no login" "$notes"
 notes="$(helm install t "$CHART" --dry-run=client -f "$CHART/ci/api-only-values.yaml" 2>&1)"
 expect_no_match "no such warning without a frontend" "has no login" "$notes"
+notes="$(helm install t "$CHART" --dry-run=client -f "$MIN" 2>&1)"
+expect_no_match "no such warning for a ClusterIP frontend" "has no login" "$notes"
+notes="$(helm install t "$CHART" --dry-run=client -f "$MIN" --set gradio.service.type=NodePort 2>&1)"
+expect_match "install notes warn about a NodePort frontend" "gradio.service.type is NodePort" "$notes"
 liveness="$(helm template t "$CHART" -f "$MIN" --show-only templates/api-deployment.yaml | grep -A6 'livenessProbe:')"
 expect_match "liveness tolerates a busy backend" "failureThreshold: 10" "$liveness"
 
@@ -149,6 +227,41 @@ port_wildcard="$(render -f "$API" --set config.MCP_ENABLED=true \
   --set 'config.MCP_ALLOWED_HOSTS=other.example.com\, api.chatbot.example.com:*')"
 expect_match "a host:* entry in MCP_ALLOWED_HOSTS covers the ingress host" "^kind: Ingress$" "$port_wildcard"
 expect_match "MCP off: no MCP check on the ingress" "^kind: Ingress$" "$(render -f "$API")"
+
+echo "== gradio login"
+health="$(helm template t "$CHART" -f "$MIN" --show-only templates/gradio-deployment.yaml)"
+expect_no_match "probes skip /config, which answers 401 with a login" "path: /config" "$health"
+expect_match "probes check /" "path: /$" "$health"
+expect_no_match "helm test skips /config" '"/config"' \
+  "$(helm template t "$CHART" -f "$MIN" --show-only templates/tests/test-health.yaml)"
+out="$(render -f "$MIN" --set gradio.auth.username=u --set gradio.auth.password=pw-test)"
+gradio="$(helm template t "$CHART" -f "$MIN" --set gradio.auth.username=u --set gradio.auth.password=pw-test \
+  --show-only templates/gradio-deployment.yaml)"
+api="$(helm template t "$CHART" -f "$MIN" --set gradio.auth.username=u --set gradio.auth.password=pw-test \
+  --show-only templates/api-deployment.yaml)"
+expect_match "password in the frontend's own Secret" "name: t-chatbotv2-gradio-auth" "$out"
+expect_match "frontend reads the password from the Secret" \
+  'name: GRADIO_AUTH_PASSWORD[[:space:]]+valueFrom:[[:space:]]+secretKeyRef:[[:space:]]+name: t-chatbotv2-gradio-auth' \
+  "$(tr '\n' ' ' <<<"$gradio")"
+expect_no_match "password never a plain env value" "pw-test" "$gradio"
+expect_match "frontend restarts when the password changes" "checksum/gradio-auth:" "$gradio"
+expect_no_match "backend never gets the frontend's password" "gradio-auth|GRADIO_AUTH" "$api"
+out="$(render -f "$MIN" --set gradio.auth.username=u --set gradio.auth.existingSecret=my-login)"
+expect_no_match "no chart Secret with existingSecret" "^kind: Secret$" "$out"
+expect_match "frontend reads the named Secret" "name: my-login" "$out"
+notes="$(helm install t "$CHART" --dry-run=client -f "$FULL" --set gradio.auth.username=u \
+  --set gradio.auth.password=p 2>&1)"
+expect_no_match "no 'no login' warning with a login" "has no login" "$notes"
+expect_match "notes say the login is a shared gate" "shared by" "$notes"
+
+for tag in 2.6.1 2.7.0-rc.1 latest; do
+  expect_match "release $tag accepted, with a login" "name: GRADIO_AUTH_USERNAME" \
+    "$(render -f "$MIN" "${LOGIN[@]}" --set-string image.tag="$tag")"
+done
+# What `helm upgrade --reuse-values` leaves from a chart older than 0.5.0.
+out="$(helm install t "$CHART" --dry-run=client -f "$FULL" --set gradio.auth=null 2>&1)" || true
+expect_match "renders without gradio.auth in the values" "name: t-chatbotv2-gradio$" "$out"
+expect_match "and warns that there is no login" "has no login" "$out"
 
 echo "== persistence disabled"
 out="$(render -f "$MIN" --set persistence.enabled=false)"

@@ -7,8 +7,8 @@ original block (Q01-Q36) that the plan's oracles are about (§4 WP1):
 ``Q29.gold_pages == set()``, the ``classe 8.8`` and ``ISO 4-2-1`` anchor traps.
 
 The real set lives in the private eval repo. The checks that only make
-sense on it (row counts, families, every ``Pag. stampata`` value it contains) are
-in ``test_eval_golden_set.py`` and run when that repo is checked out.
+sense on it (row counts, families, every ``Pag. stampata`` value it contains)
+belong to the deployment that owns that set, not to this repo.
 """
 
 from __future__ import annotations

@@ -14,6 +14,8 @@ All fixtures/fakes live in this file per the WP8a file-ownership split (no
 
 from __future__ import annotations
 
+import logging
+
 import httpx
 import pytest
 import respx
@@ -23,6 +25,7 @@ from sme_chatbot.clients.docsvc import (
     DocSvcAuthError,
     DocSvcClient,
     DocSvcError,
+    DocSvcNotFound,
     DocSvcNotReady,
     DocSvcSettings,
     TokenProvider,
@@ -225,6 +228,27 @@ def test_retry_on_one_500_then_success():
     assert len(route.calls) == 2
 
 
+@pytest.mark.parametrize("status", [404, 410])
+def test_a_document_that_does_not_exist_has_its_own_error(status):
+    """`sme-ingest-docsvc --prune` deletes on this one, so no other failure may raise it."""
+    with respx.mock(base_url=BASE_URL) as mock:
+        route = mock.get("/api/v1/documents/doc-z").mock(return_value=httpx.Response(status))
+        client = DocSvcClient(settings=make_settings(), token_provider=FakeTokenProvider())
+        with pytest.raises(DocSvcNotFound):
+            client.get_document("doc-z")
+    assert len(route.calls) == 1
+
+
+@pytest.mark.parametrize("status", [401, 403, 500])
+def test_any_other_failure_is_not_taken_for_a_missing_document(status):
+    with respx.mock(base_url=BASE_URL) as mock:
+        mock.get("/api/v1/documents/doc-z").mock(return_value=httpx.Response(status))
+        client = DocSvcClient(settings=make_settings(), token_provider=FakeTokenProvider())
+        with pytest.raises(DocSvcError) as caught:
+            client.get_document("doc-z")
+    assert not isinstance(caught.value, DocSvcNotFound)
+
+
 def test_retries_exhausted_raises_docsvc_error():
     settings = make_settings()
     token_provider = FakeTokenProvider()
@@ -319,3 +343,36 @@ def test_download_content_propagates_not_ready_from_link_lookup(tmp_path):
         client = DocSvcClient(settings=settings, token_provider=token_provider)
         with pytest.raises(DocSvcNotReady):
             client.download_content("doc-z", tmp_path / "out.pdf")
+
+
+# ---------------------------------------------------------------------------
+# The presigned URL is a credential: it must not reach the logs, which are shipped
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "blob",
+    [
+        httpx.Response(200, content=b"data"),
+        httpx.Response(403, text="AuthenticationFailed"),
+        httpx.Response(302, headers={"location": "https://elsewhere.example.com/?sig=SECRET"}),
+        httpx.ConnectTimeout("timed out reaching https://blobstore.example.com/f.pdf?sig=SECRET"),
+    ],
+    ids=["ok", "forbidden", "redirect", "timeout"],
+)
+def test_the_presigned_url_is_never_logged_nor_in_an_error(tmp_path, caplog, blob):
+    caplog.set_level(logging.DEBUG)
+    with respx.mock() as mock:
+        link = {"url": "https://blobstore.example.com/f.pdf?sig=SECRET"}
+        mock.get(f"{BASE_URL}/api/v1/documents/doc-z/download").mock(return_value=httpx.Response(200, json=link))
+        mock.get(link["url"]).mock(side_effect=[blob])
+        client = DocSvcClient(settings=make_settings(), token_provider=FakeTokenProvider())
+        try:
+            client.download_content("doc-z", tmp_path / "out.pdf")
+        except DocSvcError:
+            logging.getLogger("test").exception("download failed")  # prints the whole exception chain
+            assert "doc-z failed: " in caplog.text
+        else:
+            assert isinstance(blob, httpx.Response) and blob.is_success
+    assert "SECRET" not in caplog.text
+    assert "blobstore" not in caplog.text

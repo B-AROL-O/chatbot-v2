@@ -41,7 +41,7 @@ def build_where(
     identity: RequestIdentity,
     category: str | None = None,
     serial: str | None = None,
-    customer: str | None = None,
+    customer: str | list[str] | None = None,
     language: str | None = None,
     document_ids: list[str] | None = None,
 ) -> dict | None:
@@ -66,7 +66,10 @@ def build_where(
     - ``identity.scopes`` becomes one equality clause per key
       (e.g. ``{"serial": "91123"}``).
     - Explicit ``category``/``serial``/``customer``/``language`` kwargs each
-      become their own equality clause.
+      become their own equality clause. ``customer`` may also be a list of
+      stored names (the spellings ``docsvc_rag.resolve_customer`` found for
+      one customer): ``{"customer": {"$in": [...]}}``, or a plain equality
+      clause for a single name. An empty list matches nothing.
     - ``serial``/``customer``/``category`` values are lowercased before
       building their clause (both from kwargs and from ``identity.scopes``),
       since Chroma's ``where`` equality is case-sensitive but stored values
@@ -115,8 +118,14 @@ def build_where(
             clauses.append({"serial": {"$in": allowed or [_NO_MATCH_SENTINEL]}})
     elif serial is not None:
         clauses.append({"serial": serial.lower()})
-    if customer is not None:
+    if isinstance(customer, str):
         clauses.append({"customer": customer.lower()})
+    elif customer is not None:
+        names = sorted({name.lower() for name in customer})
+        if len(names) == 1:
+            clauses.append({"customer": names[0]})
+        else:
+            clauses.append({"customer": {"$in": names or [_NO_MATCH_SENTINEL]}})
     if language is not None:
         clauses.append({"language": {"$in": sorted({language.upper(), language.lower()})}})
 

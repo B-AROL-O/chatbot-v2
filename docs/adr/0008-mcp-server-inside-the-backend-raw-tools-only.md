@@ -1,4 +1,4 @@
-# 0006. Serve the retrieval tools over MCP from inside the backend
+# 0008. Serve the retrieval tools over MCP from inside the backend
 
 - **Status:** Accepted
 - **Date:** 2026-12-26

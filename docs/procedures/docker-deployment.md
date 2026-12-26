@@ -3,21 +3,27 @@
 How to run the sme-chatbot stack as Docker containers using the
 `docker-compose.yml` at the project root.
 
-Both services share a single image built from the root `Dockerfile`
-(multi-stage, `uv`-based, CPU-only — see the Dockerfile header comment for
-why torch never pulls CUDA). `chatbot-api` runs the FastAPI backend
-(`sme-chatbot-api`); `chatbot-gradio` reuses the same image but overrides the
-command to run the thin Gradio HTTP/SSE client instead
-(`frontends/gradio_app.py`).
+Each role runs from its own image, built by the root `Dockerfile` (multi-stage,
+`uv`-based, CPU-only) and published with every release after 2.6.0. Up to 2.6.0
+one image ran every role: see [Upgrading or rolling back](#upgrading-or-rolling-back).
 
 ---
 
 ## Services
 
-| Service | Entry point | Host port |
-| --- | --- | --- |
-| `chatbot-api` | `sme-chatbot-api` (FastAPI backend: `/health`, `/config`, `/chat/message`) | 8000 |
-| `chatbot-gradio` | `frontends/gradio_app.py` (HTTP/SSE client of `chatbot-api`) | 7860 |
+| Service | Image | Entry point | Host port |
+| --- | --- | --- | --- |
+| `chatbot-api` | `chatbotv2` | `sme-chatbot-api` (FastAPI backend: `/health`, `/config`, `/chat/message`) | 8000 |
+| `chatbot-gradio` | `chatbotv2-gradio` | `frontends/gradio_app.py` (HTTP/SSE client of `chatbot-api`) | 7860 |
+| `chatbot-ingest` | `chatbotv2-ingest` | `sme-ingest-docsvc`, `sme-ingest-s3`; only on request, see [Running ingestion](#running-ingestion-no-source-checkout-needed) | none |
+
+The images are under `ghcr.io/b-arol-o/`. `CHATBOT_VERSION` in `.env` sets the
+version of all three (default `latest`). `CHATBOT_IMAGE`, `CHATBOT_GRADIO_IMAGE` and
+`CHATBOT_INGEST_IMAGE` each replace one image, tag included.
+
+The three services run with a read-only file system, no Linux capabilities and
+`no-new-privileges`. They can write only to `/tmp` and, for the backend and the
+ingestor, to `./data`.
 
 `chatbot-gradio` talks to `chatbot-api` over the compose network at
 `http://chatbot-api:8000` (set via `CHATBOT_API_URL` in `docker-compose.yml`).
@@ -48,6 +54,10 @@ container or any Python ≥ 3.13 environment with `uv` — `requires-python` is
 `python:3.14-slim`):
 
 ```bash
+# Download the embedding model (about 480 MB) for the ingest scripts below;
+# the image has its own copy
+uv run sme-fetch-model
+
 # Build the SQLite database
 uv run python db/init_db.py
 uv run python db/etl.py
@@ -105,19 +115,46 @@ paths, Gradio frontend, DocumentService ingestion, logging).
 
 ---
 
-## Step 3 — Build the image
+## Step 3 — Build the images
+
+Skip this step to run the released images: `docker compose pull`.
+
+The `Dockerfile` has one target per role:
+
+| Target | Runs | Size | Memory |
+| --- | --- | --- | --- |
+| `backend` (the default) | `sme-chatbot-api` | 1.6 GB | 0.6 GB after a search |
+| `gradio` | `frontends/gradio_app.py` | 0.6 GB | 0.2 GB |
+| `ingest` | `sme-ingest-docsvc`, `sme-ingest-s3` | 1.9 GB | 0.9 GB at its peak, on a 20-page PDF |
+
+Size is what `docker images` shows. Memory was measured with a store of 10,000
+chunks and without a reranker: a larger store needs more, and so do larger PDFs.
+
+`backend` and `ingest` share the layers with the embedding model. Each image
+runs as uid 1000 and has no pip and no setuid programs.
+
+Name your own images in `.env`, so that they don't take the names of the released
+ones:
 
 ```bash
-docker compose build
+CHATBOT_IMAGE=chatbot-backend:local
+CHATBOT_GRADIO_IMAGE=chatbot-gradio:local
+CHATBOT_INGEST_IMAGE=chatbot-ingest:local
 ```
 
-The build pre-downloads the sentence-transformers embedding model
-(`paraphrase-multilingual-MiniLM-L12-v2`, ~400 MB CPU weights) into
-`/app/.cache/huggingface` (`HF_HOME`), so the first request doesn't have to
-fetch it.
+```bash
+docker compose build                    # the backend and the frontend
+docker compose build chatbot-ingest     # only to run ingestion
+```
 
-If the model download requires a Hugging Face token, pass it as a build
-argument:
+The build downloads the embedding model (`paraphrase-multilingual-MiniLM-L12-v2`,
+about 480 MB) from Hugging Face into `/app/models/embedding`
+(`EMBEDDING_MODEL_DIR`), at a pinned version and checked by SHA-256. It needs
+`huggingface.co` and the host that redirects large files to, such as
+`us.aws.cdn.hf.co`.
+
+Hugging Face limits downloads without a login. If the build hits that limit,
+pass a token as a build argument:
 
 ```bash
 docker compose build --build-arg HF_TOKEN=hf_xxx
@@ -142,12 +179,11 @@ docker compose up
 
 Add `-d` to run in the background.
 
-The image declares a `HEALTHCHECK` that polls `GET /health` on port 8000, so
+The backend's image declares a `HEALTHCHECK` that polls `GET /health` on port 8000, so
 `docker compose ps` shows `chatbot-api` as `(healthy)` once it is serving.
 `chatbot-gradio` declares `depends_on: condition: service_healthy`, so
-`docker compose up` starts it only after the backend is healthy. Nothing
-listens on :8000 in `chatbot-gradio`, so compose overrides the image's
-healthcheck for it with one that polls Gradio's own `GET /config` on :7860.
+`docker compose up` starts it only after the backend is healthy. Its own
+healthcheck polls Gradio's `GET /` on :7860.
 That endpoint answers even while the backend is down, so `(healthy)` there
 means the frontend is up, not the backend.
 
@@ -173,15 +209,30 @@ Either stop that process or change the host-side port in `docker-compose.yml`:
 
 ```yaml
 ports:
-  - "8001:8000"   # use 8001 on the host instead
+  - "${CHATBOT_BIND_ADDRESS:-127.0.0.1}:8001:8000"   # use 8001 on the host instead
 ```
+
+Both ports are published on `127.0.0.1` only, so they are reachable from the
+Docker host and not from the network. To reach them from another machine, set
+`CHATBOT_BIND_ADDRESS=0.0.0.0` in `.env` — but only with `AUTH_MODE=jwt` or an
+authenticating proxy in front: in dev mode the API answers anyone with every
+document and the whole CDO database, and the Gradio UI has no login.
+
+Inside its container the API listens on every interface (`API_HOST=0.0.0.0`,
+set by the image and by `docker-compose.yml`), or the published port would not
+reach it. Run without Docker, `sme-chatbot-api` listens on `127.0.0.1` unless
+`API_HOST` says otherwise.
 
 ---
 
 ## Environment variables
 
-All variables from `.env` are forwarded to the containers. Key ones (full
-reference: `.env.example`):
+`chatbot-api` and `chatbot-ingest` get every variable in `.env`, but
+`docker-compose.yml` blanks the secrets that each does not use: the backend has no
+DocumentService or S3 credentials, and the ingestor no LLM token. `chatbot-gradio`
+gets only the variables listed for it there; its one secret is its own login
+password. Add a line there if the frontend needs another. Key ones (full reference:
+`.env.example`):
 
 | Variable | Purpose |
 | --- | --- |
@@ -191,12 +242,15 @@ reference: `.env.example`):
 | `LLM_API` | `chat_completions` (default; `/v1/chat/completions`, needed for Ollama) or `responses` (`/v1/responses`, Azure OpenAI only). Set `responses` if Azure rejects tool calls with "Function tools with reasoning_effort are not supported ... in /v1/chat/completions". `LLM_SEED` is not sent on `responses` |
 | `AUTH_MODE` | `dev` (default, no token, a warning at startup) or `jwt` (Entra ID bearer) — backend auth. Any other value stops the API at startup. With `jwt`, `JWT_AUDIENCE` (one or more comma-separated values) and `JWT_TENANT_ID` (the tenant's GUID) must be set, or the API does not start |
 | `JWT_REQUIRED_ROLE` | jwt mode only. An app role the token's `roles` claim must contain; a valid token without it gets `403`. Empty (default) checks no role and logs a warning at startup: any app or user of the tenant that obtains a token for `JWT_AUDIENCE` is accepted. Set it to the role granted to the API's one client. A placeholder (`changeme`) stops the API at startup |
-| `REQUIRE_SCOPE` | `false` (default) or `true`. When `true`, a `POST /chat/message` without a `scope` sees no documents in the documents domain, instead of the whole library. Turn it on where a trusted client always sends the user's machines; leave it off for the Gradio frontend and the eval runner, which send no scope. See `docs/procedures/api-reference.md` |
-| `ENABLED_DOMAINS` | Comma-separated domain keys to serve. Empty (default) serves all of them, the sample domains included. A left-out domain is missing from `GET /health` and gets `422` on `POST /chat/message`; its store is not warmed. A key that names no domain stops the API at startup. **Set it wherever real users are**, to the documents domain's key alone: the `DOCUMENTS_DOMAIN_KEY` value, `documents` by default. The sample domains expose order data. `chatbot-gradio` reads it too, from the same `.env`, so its fallback list (used when `/health` can't be reached at startup) offers only served domains |
+| `REQUIRE_SCOPE` | `false` (default) or `true`. When `true`, a `POST /chat/message` without a `scope` sees no documents in the documents domain, instead of the whole library. Turn it on where a trusted client always sends the user's machines; leave it off for the Gradio frontend and the eval runner, which send no scope. `true` also stops serving the sample domains, which ignore the scope, unless `ENABLED_DOMAINS` names them. See `docs/procedures/api-reference.md` |
+| `ENABLED_DOMAINS` | Comma-separated domain keys to serve. Empty (default) serves all of them, the sample domains included, or only the documents domain when `REQUIRE_SCOPE=true`. A left-out domain is missing from `GET /health` and gets `422` on `POST /chat/message`; its store is not warmed. A key that names no domain stops the API at startup. **Set it wherever real users are**, to the documents domain's key alone: the `DOCUMENTS_DOMAIN_KEY` value, `documents` by default. The sample domains expose order data. `chatbot-gradio` reads it too, from the same `.env`, so its fallback list (used when `/health` can't be reached at startup) offers only served domains |
 | `CHATBOT_API_URL` | Set automatically for `chatbot-gradio` in `docker-compose.yml` |
 | `GRADIO_TITLE` | Page heading of the Gradio frontend, also used as the backend's name in its description line. Default `SME Chatbot`; blank means the default. Read at startup |
+| `GRADIO_AUTH_USERNAME`, `GRADIO_AUTH_PASSWORD` | Login every visitor of the Gradio frontend must enter. Set both or neither; unset means no login. A basic gate, not a login per user: one password shared by everyone, with no lockout after failed tries, sent in clear over plain HTTP on :7860. Use a long random password and TLS in front of :7860, or keep `CHATBOT_SHARE` off wherever real data is served |
+| `CHATBOT_SHARE` | `true` also publishes the frontend on a public `gradio.live` link. The frontend refuses to start with it unless the login above is set. Default `false` |
 | `RETRIEVAL_WARMUP` | `off` (default), `on` or `full` — load the retrieval stores at startup instead of on the first request; see below |
-| `HF_TOKEN` | Hugging Face token (only needed if the embedding model is gated) |
+| `RERANKER_MODEL` | Empty (default) = off. A cross-encoder that reranks search candidates in the documents domain; see below |
+| `HF_TOKEN` | Hugging Face token. Not needed in a running container, which downloads nothing |
 | `LOG_LEVEL` | Python log level — `INFO` (default) or `DEBUG`. `DEBUG` also logs each user message, answer and tool call (search queries, SQL); `INFO` never does |
 | `OTEL_METRICS_ENABLED` / `OTEL_LOGS_ENABLED` | `false` (default). Export metrics / log records over OTLP; see [Exporting metrics and logs over OTLP](#exporting-metrics-and-logs-over-otlp) |
 | `OTEL_EXPORTER_OTLP_*`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_METRIC_EXPORT_INTERVAL` | The standard OpenTelemetry SDK settings (endpoint, protocol, headers, TLS, timeout); `.env.example` lists them |
@@ -208,6 +262,51 @@ connect to `http://localhost:8000/mcp` (the published port). From another host,
 add that host name to `MCP_ALLOWED_HOSTS`, or requests get `421`, and use
 `AUTH_MODE=jwt`: dev mode lets anyone who reaches the port read the whole
 library. See [`mcp-server.md`](mcp-server.md).
+
+### Reranking search results (`RERANKER_MODEL`)
+
+With a cross-encoder set, for example `onnx-community/bge-reranker-v2-m3-ONNX`, every
+`search_documents` call scores its candidates (up to 40) against the query and
+blends that order with the retrievers' order (reciprocal rank fusion, equal
+weights). It only reorders candidates: the number of results and the access
+rules do not change.
+
+- **Format.** The model must have an ONNX file, `onnx/model.onnx` or
+  `model.onnx`. `BAAI/bge-reranker-v2-m3` has none:
+  `onnx-community/bge-reranker-v2-m3-ONNX` is the same model in that format.
+- **Speed.** `bge-reranker-v2-m3` took about 40 s per search on 4 CPU threads, and 5
+  to 6 s on 16 (measured on PyTorch, which was as fast as ONNX Runtime on 4).
+  Searches are reranked one at a time, so concurrent requests queue. Measure it
+  on your hardware before turning it on.
+- **The model is not in the image**, and the image runs with
+  `HF_HUB_OFFLINE=1`, so a model id does not load there. Download the model
+  (about 2.3 GB) under the mounted `data/` and set its path:
+
+  ```bash
+  uvx --from huggingface_hub hf download onnx-community/bge-reranker-v2-m3-ONNX \
+    config.json tokenizer.json onnx/model.onnx onnx/model.onnx_data \
+    --local-dir data/models/bge-reranker-v2-m3
+  # .env: RERANKER_MODEL=/app/data/models/bge-reranker-v2-m3
+  ```
+
+- **A smaller, faster version.** The repository also has an 8-bit file,
+  `onnx/model_int8.onnx` (571 MB). It took 13 to 16 s per search instead of 39 to
+  46 s on the same 4 threads, and 0.9 GB of memory instead of 1.6 GB, but it put some
+  results in another order. To use it, download it in place of the two model files
+  and rename it to `onnx/model.onnx`. Compare the two on your own questions with
+  `sme-chatbot-eval-retrieval` first.
+
+- **Loading runs in the background.** Until it ends, results keep the usual
+  order. `RETRIEVAL_WARMUP=on` or `full` starts it at startup instead of on the
+  first search.
+- **If the model can't load or fails**, the backend logs a warning and returns
+  results in the usual order. The same goes for a model that is not a reranker
+  (a sequence-classification model with one label), such as an embedding model.
+  After a failed load, restart to try again.
+- `GET /config` reports `reranker` and `reranker_status`. Wait for `ready`
+  before measuring with it.
+
+`sme-chatbot-eval-retrieval` adds a `reranked` column when it is set.
 
 ### Warming up retrieval at startup (`RETRIEVAL_WARMUP`)
 
@@ -237,8 +336,8 @@ LLM; otherwise use `on`. Follow progress with
 `docker compose logs chatbot-api | grep warm-up`; the last line is
 `warm-up (full) finished in … s`.
 
-The image also sets `HF_HUB_OFFLINE=1`: the model is baked in at build time,
-so loading it makes no calls to huggingface.co (about 3 s saved per load).
+The image contains the embedding model and sets `HF_HUB_OFFLINE=1`: a running
+container never calls huggingface.co.
 
 ---
 
@@ -260,38 +359,52 @@ docker compose down --rmi local
 
 ---
 
-## Running ingestion from the image (no source checkout needed)
+## Running ingestion (no source checkout needed)
 
-`sme-ingest-docsvc` (`src/sme_chatbot/ingestion/ingest_docsvc.py`) is baked
-into the image's venv and already on `PATH` — the same image used for
-`chatbot-api`/`chatbot-gradio` can run it directly, with no `uv`/Python
-checkout. This is the way to (re)populate `data/chroma_docsvc_db/` on a host
-that only has `docker-compose.yml` + `.env`, such as the remote hosts in
-[Deploying a released image to a remote host](#deploying-a-released-image-to-a-remote-host-eg-deploy-host)
-below.
+The `chatbotv2-ingest` image has `sme-ingest-docsvc`
+(`src/sme_chatbot/ingestion/ingest_docsvc.py`) and `sme-ingest-s3` on its `PATH`.
+This is the way to (re)populate `data/chroma_docsvc_db/` on a host that only has
+`docker-compose.yml` + `.env`, such as the remote hosts in
+[Deploying a release to a remote host](#deploying-a-release-to-a-remote-host-eg-deploy-host)
+below. The backend's image can't ingest.
 
-With `docker-compose.yml` + `.env` present (reuses the `./data:/app/data`
-volume and `env_file` already declared for `chatbot-api`):
+`chatbot-ingest` uses the same `./data` and `.env` as the backend. It is in the
+`ingest` profile, so `docker compose up` does not start it and `docker compose pull`
+does not download it; `docker compose run` does both when needed.
+
+**Stop the backend first** if it is running: Chroma's on-disk store must not be
+written by one process while another has it open. A backend left running keeps
+searching the vectors it has loaded: until it restarts, it finds the new documents
+at best by keyword. The chatbot can't answer while the backend is stopped, so plan
+a long run for a quiet time.
 
 ```bash
-# one-off container: runs ingestion, then exits
-docker compose run --rm chatbot-api sme-ingest-docsvc --limit 5
+docker compose stop chatbot-api
 
-# or, if chatbot-api is already running:
-docker compose exec chatbot-api sme-ingest-docsvc --limit 5
+# one-off container: runs ingestion, then exits
+docker compose run --rm chatbot-ingest sme-ingest-docsvc --limit 5
 
 # rebuild the lexical (FTS5) index afterwards, same way
-docker compose run --rm chatbot-api sme-ingest-docsvc --build-lexical-index
+docker compose run --rm chatbot-ingest sme-ingest-docsvc --build-lexical-index
+
+docker compose up -d
 ```
+
+`run` uses the image already on the host. With `CHATBOT_VERSION` unset (`latest`),
+get the current one first: `docker compose --profile ingest pull`.
+
+Documents are downloaded to the container's `/tmp`, which is on disk and is removed
+with the container (`--rm`).
 
 With only the image itself (no compose file), wire the same volume/env-file
 by hand:
 
 ```bash
 docker run --rm \
+  --read-only -v /tmp --cap-drop ALL --security-opt no-new-privileges \
   --env-file .env \
   -v "$(pwd)/data:/app/data" \
-  ghcr.io/b-arol-o/chatbotv2:latest \
+  ghcr.io/b-arol-o/chatbotv2-ingest:latest \
   sme-ingest-docsvc --limit 5
 ```
 
@@ -301,17 +414,16 @@ Only the `DOCSVC_*` vars (`DOCSVC_TENANT_ID`, `DOCSVC_READ_CLIENT_ID`,
 LLM client. Drop `--limit 5` for a full sync; add `--category`/`--source`/
 `--tag` to filter, or `--dry-run` to preview without downloading/embedding.
 The resulting `docsvc` Chroma collection lands under
-`data/chroma_docsvc_db/` on the host and is picked up by `chatbot-api`
-lazily, on its next request — no restart needed.
+`data/chroma_docsvc_db/` on the host, where `chatbot-api` opens it on its first
+search.
 
 ---
 
-## Deploying a released image to a remote host (e.g. `deploy-host`)
+## Deploying a release to a remote host (e.g. `deploy-host`)
 
-Everything above builds the image locally from source. On a deployment/test
-host you instead **pull a published release image** — see
-`docs/procedures/release-chatbot.md` for how images are built and tagged
-(`ghcr.io/b-arol-o/chatbotv2:<version>`) and for
+Everything above builds the images locally from source. On a deployment/test
+host you instead **pull the published images of a release** — see
+`docs/procedures/release-chatbot.md` for how images are built and tagged and for
 what to do if the registry refuses the pull.
 
 This section walks through a real run on `deploy-host`; adjust host, paths,
@@ -386,30 +498,29 @@ internally hosted Ollama endpoint instead of a cloud LLM:
 +LLM_MODEL=qwen3.6:35b
 ```
 
-### Step 4 — No edit needed: `docker-compose.yml` already pins a registry image
+### Step 4 — Set the release to run
 
-The root `docker-compose.yml` sets `image: *chatbot-image` (via the
-`x-chatbot-image` anchor, default
-`ghcr.io/b-arol-o/chatbotv2:latest`) *alongside*
-`build: .` on both services. That means the file you copied over in Step 2
-already works for `docker compose pull` as-is — there's no swap to make.
+The root `docker-compose.yml` names the released images, so the file you copied
+over in Step 2 works as it is. Pin the version in `.env`, so that every later
+command, ingestion included, uses the same release:
 
-`build: .` stays in the file even though `deploy-host` has no Dockerfile or
+```bash
+CHATBOT_VERSION=<version>
+```
+
+Without it, the images are the `latest` ones, i.e. the last stable release.
+
+`build:` stays in the file even though `deploy-host` has no Dockerfile or
 source checked out — that's harmless. `docker compose pull` only looks at
 `image:`, and the `docker compose up -d` right after it finds the image
 already present locally, so it skips building. Just don't run
 `docker compose build` (or `up --build`) on this host — with no Dockerfile in
 `.`, that would fail. If you'd rather remove the possibility entirely, comment
-out `build: .` on both services after copying the file over.
-
-To deploy a specific version instead of the `:latest` default, set
-`CHATBOT_IMAGE` before pulling (see
-[Upgrading or rolling back](#upgrading-or-rolling-back) below), or edit the
-default in the `x-chatbot-image:` line.
+out `build:` on the services after copying the file over.
 
 ### Step 5 — Pull and start
 
-The image is public, so no registry login is needed. If the pull fails with
+The images are public, so no registry login is needed. If a pull fails with
 `unauthorized`, see `docs/procedures/release-chatbot.md` "Pulling the image".
 
 ```bash
@@ -439,19 +550,33 @@ confirming it can reach the backend. Then browse to
 
 ### Upgrading or rolling back
 
-Bump (or revert) the tag and re-pull — no rebuild needed:
+Change `CHATBOT_VERSION` in `.env` and re-pull — no rebuild needed:
 
 ```bash
-CHATBOT_IMAGE=ghcr.io/b-arol-o/chatbotv2:<version> docker compose pull
-CHATBOT_IMAGE=ghcr.io/b-arol-o/chatbotv2:<version> docker compose up -d
+docker compose pull
+docker compose up -d
 ```
 
-Or edit the default in the `x-chatbot-image:` line in `docker-compose.yml` if
-you'd rather not pass the env var each time.
+**From 2.6.0 or older to a newer release**, and back: up to 2.6.0 one image ran
+every role, so `docker-compose.yml` changes with the release.
+
+1. Copy the new `docker-compose.yml` to the host.
+2. In `.env`, replace `CHATBOT_IMAGE=ghcr.io/b-arol-o/chatbotv2:<version>` with
+   `CHATBOT_VERSION=<version>`. `CHATBOT_IMAGE` now sets the backend's image only:
+   left in place, it would keep the old backend next to a new frontend.
+3. Get the new images and start them, with the two commands above.
+4. Run ingestion with `chatbot-ingest` instead of `chatbot-api`, also in cron jobs
+   and scripts. The backend's image stops with `No module named 'pymupdf4llm'`.
+
+The data stays as it is: nothing needs reindexing.
+
+To go back, restore the old `docker-compose.yml` (from the tag
+`chatbotv2/v<version>`) and `CHATBOT_IMAGE`.
 
 `scripts/deploy_chatbot_remotely.sh <version>` wraps the pull/up/verify sequence
 above — it polls `/health` until it reports the requested version instead of
-eyeballing `docker compose logs -f`, and prints `docker compose ps` plus
+reading `docker compose logs -f`, refuses a `docker-compose.yml` that does not
+fit the release, and prints `docker compose ps` plus
 recent logs if the rollout doesn't come up in time. Run it directly on the
 host (from the deployment directory, alongside `docker-compose.yml`), or from
 your workstation with `REMOTE_USER`/`REMOTE_HOST` set — it then pipes itself
@@ -484,11 +609,11 @@ profile, so `docker compose up` on a dev box does not start it.
 | `brand` | `LOKI_BRAND` | default `acme`. Lets streams be split by brand |
 | `env` | `ALLOY_ENV` | exactly `dev`, `staging` or `prod`. Any other value drops out of retention and dashboards |
 | `hostname` | `HOSTNAME_LABEL` | e.g. `deploy-host` |
-| `compose_service` | `chatbot-api`, `chatbot-gradio`, `alloy` | the compose service name |
+| `compose_service` | `chatbot-api`, `chatbot-gradio`, `chatbot-ingest`, `alloy` | the compose service name |
 | `container` | the container name | Docker |
 
 Only containers labelled `com.sme-chatbot.telemetry.job=chatbot` are shipped, so
-other workloads on the same host never land under this `job`. All three
+other workloads on the same host never land under this `job`. All the
 services in `docker-compose.yml` carry the label.
 
 The same Alloy also receives the backend's OTLP metrics and logs when those
@@ -528,8 +653,8 @@ Traces are not shipped yet (#23).
    INGEST_PASSWORD=<the password you were given>
    ```
 
-   `.env` is also the `env_file` of the chatbot containers, so the ingest
-   password is visible in their environment too. It can only write logs,
+   `.env` is also the `env_file` of the `chatbot-api` container, so the ingest
+   password is visible in its environment too. It can only write logs,
    never read them.
 
 ### Start and verify

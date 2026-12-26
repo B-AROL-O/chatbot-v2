@@ -8,8 +8,6 @@ Supports PDF (via pymupdf4llm), ``.docx`` (via python-docx), and legacy ``.doc``
 (via pypandoc/Pandoc).
 """
 
-print("Initialising (loading dependencies, this takes ~30s on first run)...", flush=True)
-
 import logging
 import os
 import subprocess
@@ -18,7 +16,9 @@ from pathlib import Path
 import chromadb
 import pymupdf4llm
 from dotenv import load_dotenv
-from sentence_transformers import SentenceTransformer
+
+from sme_chatbot.index_params import CHUNK_OVERLAP, CHUNK_SIZE
+from sme_chatbot.local_models import get_embedder
 
 load_dotenv()
 
@@ -31,9 +31,6 @@ logger = logging.getLogger(__name__)
 DOCS_DIR = Path("data/input/manuals")
 CHROMA_DIR = Path("data/chroma_manuals_db")
 COLLECTION_NAME = os.environ.get("CHROMA_MANUALS_COLLECTION", "manuals")
-EMBEDDING_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"
-CHUNK_SIZE = 1000
-CHUNK_OVERLAP = 200
 
 
 def chunk_text(text: str) -> list[str]:
@@ -150,8 +147,7 @@ def main() -> None:
         return
 
     logger.info("Found %d documents in %s", len(doc_files), DOCS_DIR)
-    logger.info("Loading embedding model %s", EMBEDDING_MODEL)
-    model = SentenceTransformer(EMBEDDING_MODEL)
+    model = get_embedder()
 
     CHROMA_DIR.mkdir(parents=True, exist_ok=True)
     chroma = chromadb.PersistentClient(path=str(CHROMA_DIR))
@@ -194,7 +190,7 @@ def main() -> None:
 
         if ids:
             logger.info("Embedding %d new chunks from %s", len(ids), doc_path.name)
-            vecs = model.encode(documents, show_progress_bar=True, batch_size=32)
+            vecs = model.encode(documents)
             embeddings = [v.tolist() for v in vecs]
 
             # upsert in batches to avoid memory issues

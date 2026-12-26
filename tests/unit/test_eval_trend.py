@@ -167,3 +167,21 @@ def test_llm_api_shows_in_settings_only_when_not_the_default(tmp_path):
     runs = trend.load_runs(tmp_path)
 
     assert [r.settings for r in runs] == [{}, {"llm_api": "responses"}]
+
+
+def test_a_reranker_that_was_not_ready_is_labelled_so(tmp_path):
+    for hour, status in enumerate(("ready", "failed", "loading", "not_loaded")):
+        _write_run(tmp_path, f"2026-12-24-{status}", [_item("Q1", "S")], started_at=f"2026-12-24T0{hour}:00:00",
+                   run_name=status, reranker="some/reranker", reranker_status=status)
+    _write_run(tmp_path, "2026-12-24-off", [_item("Q1", "S")], started_at="2026-12-24T09:00:00", run_name="off",
+               reranker=None, reranker_status="off")
+
+    runs = trend.load_runs(tmp_path)
+
+    assert [r.settings for r in runs] == [
+        {"reranker": "some/reranker"},
+        {"reranker": "some/reranker (failed)"},
+        {"reranker": "some/reranker (loading)"},
+        {"reranker": "some/reranker (not_loaded)"},
+        {},
+    ]

@@ -4,7 +4,7 @@ How to let MCP clients (Claude Code, Claude Desktop, VS Code, other agents)
 search and read the chatbot's data directly. The backend serves the retrieval
 tools over the [Model Context Protocol](https://modelcontextprotocol.io) at
 `/mcp`; the client's own model does the reasoning and no LLM of ours runs. Why
-it is built this way: [ADR 0006](../adr/0006-mcp-server-inside-the-backend-raw-tools-only.md).
+it is built this way: [ADR 0008](../adr/0008-mcp-server-inside-the-backend-raw-tools-only.md).
 
 > **Before you enable it.** A validated Entra token still maps to an
 > *unrestricted* identity (the claim mapping in `api/auth.py` is a stub), and
@@ -27,7 +27,7 @@ Only the domains the backend serves (`ENABLED_DOMAINS`), narrowed by
 | Tool | `query_cdo_db` | sample_cdo | One read-only `SELECT` over the CDO database (at most 200 rows) |
 | Tool | `search_docs` | sample_cdo | Semantic search over the CDO documents |
 | Tool | `search_manuals` | sample_manuals | Semantic search over the sample manuals |
-| Resource template | `docsvc://documents/{filename}/page/{page}` | documents | One page as Markdown; `filename` URL-encoded |
+| Resource template | `docsvc://documents/{document_id}/page/{page}` | documents | One page as Markdown, by the `document_id` a search result reports (URL-encoded) |
 | Resource | `cdo://schema` | sample_cdo | Tables, columns and join keys `query_cdo_db` reads |
 | Prompt | one per domain, named by its key | all | The domain's system prompt: how to use its tools and cite |
 

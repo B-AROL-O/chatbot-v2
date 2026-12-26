@@ -53,7 +53,10 @@ path.
 - [`procedures/mcp-server.md`](procedures/mcp-server.md) — let MCP clients
   (Claude Code, Claude Desktop, VS Code) call the retrieval tools at `/mcp`
 - [`procedures/docsvc-ingestion.md`](procedures/docsvc-ingestion.md) — run the
-  DocumentService ingestion pipeline, incl. `--backfill-tags`
+  DocumentService ingestion pipeline, incl. `--prune` and `--backfill-tags`
+- [`procedures/s3-ingestion.md`](procedures/s3-ingestion.md) — index the
+  documents of an S3-compatible bucket (Cubbit DS3, MinIO, AWS S3) with
+  `sme-ingest-s3`, incl. the metadata conventions and `--prune`
 - [`procedures/release-chatbot.md`](procedures/release-chatbot.md) — cut a chatbot
   release (tag → image + GitHub Release) and pull the published image
 - [`procedures/viewing-sqlite-files.md`](procedures/viewing-sqlite-files.md)

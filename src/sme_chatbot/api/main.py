@@ -21,14 +21,21 @@ from sse_starlette.sse import EventSourceResponse
 
 from sme_chatbot import config
 from sme_chatbot.api.auth import get_identity
-from sme_chatbot.api.schemas import ChatRequest, ChatResponse, ChatScope
+from sme_chatbot.api.schemas import MAX_BODY_BYTES, ChatRequest, ChatResponse, ChatScope
 from sme_chatbot.api.schemas import Citation as CitationSchema
 from sme_chatbot.api.streaming import error_sse, event_to_sse
 from sme_chatbot.core.chat import stream_chat
 from sme_chatbot.core.domains import DOMAINS, apply_enabled_domains, documents_domain_for
-from sme_chatbot.core.events import DoneEvent, ErrorEvent, RequestIdentity
+from sme_chatbot.core.events import (
+    DoneEvent,
+    ErrorEvent,
+    RequestIdentity,
+    internal_error_message,
+    new_error_ref,
+)
 from sme_chatbot.telemetry import names as metric_names
 from sme_chatbot.telemetry.recorder import ERROR_CANCELLED, NULL_RECORDER, NullRecorder, error_type_of
+from sme_chatbot.tools import docsvc_rag
 from sme_chatbot.tools.warmup import warm_up
 
 logger = logging.getLogger(__name__)
@@ -135,7 +142,7 @@ def create_app() -> FastAPI:
         config.AUTH_MODE, config.JWT_TENANT_ID, config.JWT_AUDIENCE, config.JWT_REQUIRED_ROLE
     )
     # Same for ENABLED_DOMAINS: checked and applied here, not when core.domains is imported.
-    apply_enabled_domains(config.ENABLED_DOMAINS)
+    apply_enabled_domains(config.ENABLED_DOMAINS, require_scope=config.REQUIRE_SCOPE)
     config.check_mcp_settings(config.MCP_ENABLED, config.AUTH_MODE, config.MCP_RESOURCE_URL)
     if _telemetry_enabled():
         # Imported only here: with both flags off no OpenTelemetry SDK module is loaded.
@@ -147,6 +154,11 @@ def create_app() -> FastAPI:
         title="SME Chatbot API",
         version=config.APP_VERSION,
         lifespan=_lifespan,
+        # The schema and the pages built on it (/docs, /redoc) take no token, so they are
+        # served in dev mode only. create_app().openapi() works in every mode.
+        openapi_url="/openapi.json" if config.AUTH_MODE == "dev" else None,
+        # A larger body gets a 413 without being read to the end.
+        max_body_size=MAX_BODY_BYTES,
         # FastAPI's own OpenTelemetry instrumentation turns on by itself once a global meter
         # or logger provider is installed (OTEL_*_ENABLED). Its HTTP metrics label
         # server.address from the client's Host header (unbounded), and its logs export
@@ -194,6 +206,8 @@ def create_app() -> FastAPI:
             "pre_search": config.CHAT_PRE_SEARCH,
             "pre_search_results": config.CHAT_PRE_SEARCH_RESULTS,
             "tool_concurrency": config.CHAT_TOOL_CONCURRENCY,
+            "reranker": config.RERANKER_MODEL or None,
+            "reranker_status": docsvc_rag.reranker_status(),
             "auth_mode": config.AUTH_MODE,
             "require_scope": config.REQUIRE_SCOPE,
             "domains": sorted(DOMAINS.keys()),
@@ -272,7 +286,7 @@ def create_app() -> FastAPI:
 
 
 def _mount_mcp(app: FastAPI) -> None:
-    """Serve the MCP endpoint (ADR 0006): ``/mcp`` and, in jwt mode, its RFC 9728 metadata.
+    """Serve the MCP endpoint (ADR 0008): ``/mcp`` and, in jwt mode, its RFC 9728 metadata.
 
     Imported only here, so with ``MCP_ENABLED`` off no ``mcp`` module is loaded. Mounted at
     the root after every route: FastAPI's own routes match first, and the MCP app answers
@@ -388,9 +402,10 @@ def _stream_events(
             outcome, error_type = metric_names.OUTCOME_DISCONNECTED, ERROR_CANCELLED
         raise
     except Exception as exc:  # broad on purpose: must not crash the SSE stream
-        logger.exception("chat/message: uncaught error while streaming")
+        ref = new_error_ref()
+        logger.exception("chat/message: uncaught error while streaming (ref %s)", ref)
         outcome, error_type = metric_names.OUTCOME_ERROR, error_type_of(exc)
-        yield error_sse(str(exc))
+        yield error_sse(internal_error_message(ref))
     finally:
         events.close()
         _finish_request(
@@ -422,7 +437,8 @@ def _collect_response(
             elif isinstance(event, ErrorEvent):
                 error = event
     except Exception as exc:  # broad on purpose: uncaught generator exception -> 500
-        logger.exception("chat/message: uncaught error (non-streaming)")
+        ref = new_error_ref()
+        logger.exception("chat/message: uncaught error (non-streaming) (ref %s)", ref)
         _finish_request(
             domain_key,
             identity,
@@ -433,7 +449,7 @@ def _collect_response(
             turn_started=turn_started,
             error_type=error_type_of(exc),
         )
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail=internal_error_message(ref)) from exc
 
     _finish_request(
         domain_key,
@@ -469,10 +485,10 @@ def _collect_response(
 
 
 def cli() -> None:
-    """Entry point for the ``sme-chatbot-api`` script — runs uvicorn on :8000."""
+    """Entry point for the ``sme-chatbot-api`` script — runs uvicorn on ``API_HOST``:8000."""
     import uvicorn
 
-    uvicorn.run(create_app(), host="0.0.0.0", port=8000, log_level=config.LOG_LEVEL.lower())
+    uvicorn.run(create_app(), host=config.API_HOST, port=8000, log_level=config.LOG_LEVEL.lower())
 
 
 if __name__ == "__main__":

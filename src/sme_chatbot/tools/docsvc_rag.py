@@ -28,6 +28,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from sme_chatbot import config
+from sme_chatbot.index_params import CHUNK_OVERLAP
+from sme_chatbot.local_models import ModelNotFound, Reranker, get_embedder
 from sme_chatbot.tools.access_filter import build_where
 
 if TYPE_CHECKING:
@@ -44,13 +46,11 @@ logger = logging.getLogger(__name__)
 
 CHROMA_DIR = Path(config.CHROMA_DOCSVC_DIR)
 COLLECTION_NAME = config.CHROMA_DOCSVC_COLLECTION
-EMBEDDING_MODEL = "paraphrase-multilingual-MiniLM-L12-v2"
 
-# Loaded lazily on first query so importing the module stays cheap.
+# Loaded lazily on first query (the model is the process's shared one), so importing the module stays cheap.
 _model = None
 _collection = None
 _load_lock = threading.Lock()
-_encode_lock = threading.Lock()
 
 
 def _ensure_loaded() -> str | None:
@@ -58,7 +58,7 @@ def _ensure_loaded() -> str | None:
     on failure, or None on success.
 
     Thread-safe: concurrent first calls (FastAPI's worker threads, the startup
-    warm-up) wait for one load instead of each loading the model. The
+    warm-up) wait for one load instead of each starting one. The
     collection is opened before the model, so a missing collection costs no
     model load, and ``_collection`` is published last, so the lock-free fast
     path below never sees it without ``_model``.
@@ -76,7 +76,6 @@ def _ensure_loaded() -> str | None:
 
         try:
             import chromadb
-            from sentence_transformers import SentenceTransformer
         except ImportError as exc:  # pragma: no cover - dependency guard
             return f"Semantic search unavailable: {exc}"
 
@@ -85,20 +84,16 @@ def _ensure_loaded() -> str | None:
             collection = chroma.get_collection(COLLECTION_NAME)
         except Exception:  # broad on purpose: chroma raises a bare error if missing
             return f"Collection {COLLECTION_NAME!r} not found. Run ingestion (sme-ingest-docsvc) first."
-        if _model is None:
-            logger.info("Loading embedding model %s", EMBEDDING_MODEL)
-            _model = SentenceTransformer(EMBEDDING_MODEL)
+        try:
+            _model = get_embedder()
+        except ModelNotFound as exc:
+            return str(exc)
         _collection = collection
     return None
 
 
 def _embed(text: str) -> list[float]:
-    """Embed one query. Serialized: the module's one model is shared by every thread that
-    searches (concurrent requests, and the concurrent tool calls of one round), and its
-    HF fast tokenizer is not safe to call from two threads at once."""
-    with _encode_lock:
-        vector = _model.encode([text])[0]
-    return vector.tolist()
+    return _model.encode([text])[0].tolist()
 
 
 # --- Startup warm-up --------------------------------------------
@@ -110,7 +105,7 @@ def warm_up(read_files: bool = False) -> None:
     Loads the model and opens the collection, then runs one query of each
     kind a request makes: a dense query (Chroma loads the HNSW index into
     memory on the first one), a metadata lookup like ``resolve_serial``'s
-    and a lexical query.
+    and a lexical query. Loads the reranker too, when one is configured.
 
     ``read_files`` first reads every file of the store and the lexical index
     once, so their pages are in the OS page cache. Without it, on a cold
@@ -145,6 +140,9 @@ def warm_up(read_files: bool = False) -> None:
         lexical.search("warm-up", limit=1)
     logger.info("warm-up: first queries ran in %.1f s", time.perf_counter() - step)
     logger.info("warm-up: documents store ready in %.1f s", time.perf_counter() - started)
+    if config.RERANKER_MODEL:
+        _get_reranker(wait=True)
+        logger.info("warm-up: reranker %s in %.1f s", reranker_status(), time.perf_counter() - started)
 
 
 def _read_file(path: Path, chunk_size: int = 8 << 20) -> int:
@@ -263,6 +261,90 @@ def _fuse(
     return [hits[c] for c in sorted(scores, key=lambda c: -scores[c])]
 
 
+# --- Optional cross-encoder reranker (RERANKER_MODEL) ------------------------
+
+# `False` = could not be loaded (don't retry on every search); `None` = not loaded yet.
+_reranker = None
+# Held for the whole load, download included. Searches never wait for it.
+_reranker_load_lock = threading.Lock()
+
+
+def _open_reranker():
+    """The ``RERANKER_MODEL`` cross-encoder, or ``False`` (with a warning) when it can't be used."""
+    try:
+        return Reranker.load(config.RERANKER_MODEL)
+    except Exception:  # broad on purpose: search works without a reranker
+        logger.warning(
+            "Reranker %s could not be loaded; search results are not reranked.", config.RERANKER_MODEL, exc_info=True
+        )
+        return False
+
+
+def _load_reranker() -> None:
+    global _reranker
+    with _reranker_load_lock:
+        if _reranker is None:
+            _reranker = _open_reranker()
+
+
+def _get_reranker(wait: bool = False):
+    """The cross-encoder, or ``None`` when reranking is off, not ready or the model can't load.
+
+    The first call starts the load. By default it runs in the background and
+    searches are not reranked until it ends, since a first download can take
+    minutes. ``wait=True`` (warm-up, benchmark) returns once it has ended.
+    """
+    if not config.RERANKER_MODEL:
+        return None
+    if _reranker is None:
+        if wait:
+            _load_reranker()
+        elif not _reranker_load_lock.locked():
+            threading.Thread(target=_load_reranker, name="reranker-load", daemon=True).start()
+    return _reranker or None
+
+
+def reranker_status() -> str:
+    """``off``, ``not_loaded``, ``loading``, ``ready`` or ``failed``. Never starts a load."""
+    if not config.RERANKER_MODEL:
+        return "off"
+    if _reranker is None:
+        return "loading" if _reranker_load_lock.locked() else "not_loaded"
+    return "ready" if _reranker else "failed"
+
+
+def _blend(hits: list, scores: list[float]) -> list:
+    """Equal-weight Reciprocal Rank Fusion of the order of ``hits`` and the order of ``scores``.
+
+    Blended because the cross-encoder alone moves some hits the retrievers
+    ranked well out of the top results. Ties keep the order of ``hits``.
+    """
+    by_score = sorted(range(len(hits)), key=lambda i: -scores[i])
+    rerank_rank = {i: rank for rank, i in enumerate(by_score)}
+    order = sorted(range(len(hits)), key=lambda i: -(1 / (_RRF_K + i + 1) + 1 / (_RRF_K + rerank_rank[i] + 1)))
+    return [hits[i] for i in order]
+
+
+def _rerank(
+    query: str, hits: list[tuple[str, str, dict, float | None]]
+) -> list[tuple[str, str, dict, float | None]]:
+    """``hits`` reordered with the cross-encoder; unchanged when it is off, not ready or fails.
+
+    Only reorders: it never adds a hit, so access control is unaffected.
+    """
+    if len(hits) < 2:
+        return hits
+    reranker = _get_reranker()
+    if reranker is None:
+        return hits
+    try:
+        scores = reranker.predict([(query, hit[1]) for hit in hits])
+        return _blend(hits, [float(score) for score in scores])
+    except Exception:  # broad on purpose: a failed rerank must not fail the search
+        logger.warning("Reranking failed; keeping the retrievers' order.", exc_info=True)
+        return hits
+
+
 def _result_entry(text: str, meta: dict, distance: float | None) -> dict:
     return {
         "text": text,
@@ -273,8 +355,113 @@ def _result_entry(text: str, meta: dict, distance: float | None) -> dict:
         "category": meta.get("category"),
         "page": meta.get("page"),
         "language": meta.get("language"),
+        "customer": meta.get("customer"),
         "distance": distance,
     }
+
+
+# ---------------------------------------------------------------------------
+# Customer names: the stored value is whatever the source wrote, so one
+# customer can sit under several spellings ("harbor springs llc" and
+# "harbor springs, llc" in a service-report store), and the model asks with yet
+# another ("Harbor Springs"). Names are compared in canonical form.
+# ---------------------------------------------------------------------------
+
+# Legal-form words dropped from the end of a name. Dots are removed first, so
+# "S.p.A." is "spa" and "Inc." is "inc"; single letters left over from a
+# spaced form ("S. L.") are dropped too.
+_CUSTOMER_SUFFIXES = frozenset(
+    {
+        "ab", "ag", "as", "bv", "co", "company", "corp", "corporation", "cv", "gmbh", "inc",
+        "incorporated", "kg", "limited", "llc", "ltd", "ltda", "nv", "oy", "plc", "pty", "sa",
+        "sarl", "sas", "sl", "spa", "sro", "srl",
+    }
+)
+# A request shorter than this ("a", "co") would match too much: not resolved.
+_MIN_CUSTOMER_CHARS = 3
+# Distinct stored names are read once and reused for this long, so a store
+# re-synced under a running backend is picked up without a restart.
+_CUSTOMER_CACHE_SECONDS = 600
+_customer_cache: tuple[float, object, list[tuple[str, str]]] | None = None
+_customer_lock = threading.Lock()
+
+
+def canonical_customer(name: str) -> str:
+    """``name`` lowercased, without punctuation or trailing legal-form words.
+
+    "Harbor Springs, LLC" and "harbor springs llc" both give "harbor
+    bottling"; "Vinagres de Prueba, S. L." gives "vinagres de prueba". The first
+    word is always kept, so a name is never reduced to nothing.
+    """
+    text = re.sub(r"[^\w\s]", " ", name.lower().replace(".", ""))
+    words = text.replace("_", " ").split()
+    while len(words) > 1 and (words[-1] in _CUSTOMER_SUFFIXES or len(words[-1]) == 1):
+        words.pop()
+    return " ".join(words)
+
+
+def _known_customers() -> list[tuple[str, str]]:
+    """``(stored name, canonical name)`` for every distinct stored ``customer``."""
+    global _customer_cache
+    now = time.monotonic()
+    cached = _customer_cache
+    if cached is not None and cached[1] is _collection and now - cached[0] < _CUSTOMER_CACHE_SECONDS:
+        return cached[2]
+    with _customer_lock:
+        cached = _customer_cache
+        if cached is not None and cached[1] is _collection and now - cached[0] < _CUSTOMER_CACHE_SECONDS:
+            return cached[2]
+        names: set[str] = set()
+        offset, page = 0, 5000
+        while True:
+            got = _collection.get(include=["metadatas"], limit=page, offset=offset)
+            for meta in got["metadatas"]:
+                value = (meta or {}).get("customer")
+                if isinstance(value, str) and value:
+                    names.add(value)
+            if len(got["ids"]) < page:
+                break
+            offset += page
+        known = sorted((n, canonical_customer(n)) for n in names)
+        _customer_cache = (now, _collection, known)
+        return known
+
+
+def _word_prefix(shorter: list[str], longer: list[str]) -> bool:
+    return len(shorter) <= len(longer) and longer[: len(shorter)] == shorter
+
+
+def resolve_customer(customer: str) -> list[str]:
+    """The stored ``customer`` values that name the customer asked about.
+
+    Names are compared in canonical form (``canonical_customer``). Stored
+    names equal to the request win; failing that, names that start with the
+    request's words ("Harbor" → "harbor springs llc") or that the
+    request's words start with ("Harbor Springs Eastfield" → "harbor springs
+    llc"). Returns ``[]`` when nothing matches, the request is too short, or
+    the store can't be read: the caller then filters on the raw name.
+
+    Every stored name is considered, whatever the caller may see: the result
+    only chooses filter values, and ``build_where`` still applies the
+    identity's restrictions, so no document outside them is returned.
+    """
+    wanted = canonical_customer(customer)
+    if len(wanted) < _MIN_CUSTOMER_CHARS or _ensure_loaded() is not None:
+        return []
+    try:
+        known = _known_customers()
+    except Exception:  # broad on purpose: resolution is best-effort, never fatal
+        logger.exception("customer lookup failed")
+        return []
+    exact = [stored for stored, canon in known if canon == wanted]
+    if exact:
+        return exact
+    words = wanted.split()
+    return [
+        stored
+        for stored, canon in known
+        if _word_prefix(words, canon.split()) or _word_prefix(canon.split(), words)
+    ]
 
 
 def search_documents(
@@ -295,9 +482,10 @@ def search_documents(
     Chroma with it, so neither path can widen access.
 
     Returns {"results": [{"text", "document_id", "version_id", "filename",
-    "repository", "category", "page", "language", "distance"}, ...]}.
-    ``distance`` is the dense distance, or ``None`` for a chunk only the
-    lexical retriever found.
+    "repository", "category", "page", "language", "customer", "distance"},
+    ...]}. ``distance`` is the dense distance, or ``None`` for a chunk only
+    the lexical retriever found. ``customer`` is the stored customer name, or
+    ``None`` for a corpus without one.
 
     ``filename`` is the document's name; ``repository`` is the origin network
     share the document was synced from (the two were previously
@@ -312,8 +500,20 @@ def search_documents(
     retry without this filter if it yields zero results, since not every
     document has a translation in the asked language.
 
+    ``customer`` is resolved to the stored names it matches, ignoring case,
+    punctuation and legal-form suffixes, with short forms allowed
+    (``resolve_customer``): "Harbor Springs" finds both "harbor springs
+    llc" and "harbor springs, llc". A customer filter that still leaves
+    nothing is retried without it (keeping every other filter and the
+    identity's restrictions), and the result then carries a ``note`` saying
+    the results are not filtered by customer, so the model checks each
+    result's ``customer`` before attributing it.
+
     Without a lexical index (not built, or ``RETRIEVAL_MODE=dense``) this is
     the original dense-only search.
+
+    With ``RERANKER_MODEL`` set, a cross-encoder reorders the candidates before
+    the first ``n_results`` are kept (``_rerank``).
     """
     error = _ensure_loaded()
     if error:
@@ -325,14 +525,39 @@ def search_documents(
         identity = _RequestIdentity()
 
     n_results = max(1, min(int(n_results), 20))
-    hits = _search(query, n_results, identity, category, serial, customer, language)
+    customer_filter: str | list[str] | None = customer
+    if customer is not None:
+        resolved = resolve_customer(customer)
+        if resolved:
+            customer_filter = resolved
+            # DEBUG: a customer name is a tool argument, like the query text.
+            logger.debug("search_documents: customer %r resolved to %s", customer, resolved)
+    hits = _search(query, n_results, identity, category, serial, customer_filter, language)
     if not hits and language is not None:
         # The language filter is an exact match on a value stored verbatim, and bilingual
         # manuals carry a combined code ("it-ro"): a narrowing that leaves nothing is retried
         # without it, so the model is not told the documents are silent.
         logger.info("search_documents: no results with language=%r; retrying without it", language)
-        hits = _search(query, n_results, identity, category, serial, customer, None)
-    return {"results": [_result_entry(text, meta, dist) for _, text, meta, dist in hits]}
+        hits = _search(query, n_results, identity, category, serial, customer_filter, None)
+    customer_dropped = False
+    if not hits and customer is not None:
+        # The stored name rarely equals the one the model guessed ("harbor springs" vs
+        # "harbor springs llc"). Only the customer narrowing is dropped: identity
+        # restrictions stay in build_where, so this never widens access.
+        logger.info("search_documents: no results with the customer filter; retrying without it")
+        logger.debug("search_documents: the customer filter was %r", customer)
+        hits = _search(query, n_results, identity, category, serial, None, language)
+        if not hits and language is not None:
+            hits = _search(query, n_results, identity, category, serial, None, None)
+        customer_dropped = bool(hits)
+    result = {"results": [_result_entry(text, meta, dist) for _, text, meta, dist in hits]}
+    if customer_dropped:
+        result["note"] = (
+            f"No document has the stored customer name {customer!r}, so these results are NOT "
+            "filtered by customer. Check each result's `customer` and use only those that "
+            "match the customer asked about; if none does, say so."
+        )
+    return result
 
 
 def _search(query, n_results, identity, category, serial, customer, language) -> list:
@@ -345,10 +570,10 @@ def _search(query, n_results, identity, category, serial, customer, language) ->
         "all" if identity.permitted_serials is None else len(identity.permitted_serials),
     )
     k = max(n_results, _CANDIDATES)
-    dense = _dense_hits(query, where, k if _get_lexical() else n_results)
+    dense = _dense_hits(query, where, k if _get_lexical() or _get_reranker() else n_results)
     lexical = _lexical_hits(query, where, k)
     fused = _fuse(dense, lexical) if lexical else dense
-    return fused[:n_results]
+    return _rerank(query, fused)[:n_results]
 
 
 # --- read_pages: follow the manual's own cross-references (plan WP4) ---------
@@ -356,8 +581,10 @@ def _search(query, n_results, identity, category, serial, customer, language) ->
 _MAX_PAGES_PER_CALL = 4
 # A page footer: the printed page number alone on its line.
 _FOOTER_NUMBER_RE = re.compile(r"^\s*(\d{1,4})\s*$", re.MULTILINE)
-# Cache: (filename, version_id) -> {printed_page: pdf_page}
+# Cache: (document_id, version_id) -> {printed_page: pdf_page}
 _printed_maps: dict[tuple[str, str], dict[int, int]] = {}
+# Documents listed when a filename names several (read_pages' fallback).
+_MAX_CANDIDATES = 10
 
 
 def _and(*clauses: dict | None) -> dict | None:
@@ -371,8 +598,6 @@ def _and(*clauses: dict | None) -> dict | None:
 
 def _join_chunks(chunks: list[str]) -> str:
     """Rejoin one page's chunks, dropping the ingestion overlap if present."""
-    from sme_chatbot.ingestion.ingest_docsvc import CHUNK_OVERLAP
-
     text = ""
     for chunk in chunks:
         if text and chunk[:CHUNK_OVERLAP] == text[-CHUNK_OVERLAP:]:
@@ -403,12 +628,12 @@ def _group_pages(got: dict) -> dict[int, tuple[dict, str]]:
     }
 
 
-def _printed_to_pdf(filename: str, where: dict | None) -> tuple[dict[int, int], int | None]:
+def _printed_to_pdf(document_id: str, where: dict | None) -> tuple[dict[int, int], int | None]:
     """Map printed page -> PDF page for one document, plus the typical offset."""
     probe = _collection.get(where=where, limit=1, include=["metadatas"])
     if not probe["ids"]:
         return {}, None
-    key = (filename, str((probe["metadatas"][0] or {}).get("version_id")))
+    key = (document_id, str((probe["metadatas"][0] or {}).get("version_id")))
     if key not in _printed_maps:
         pages = _group_pages(_collection.get(where=where, include=["documents", "metadatas"]))
         mapping: dict[int, int] = {}
@@ -422,13 +647,42 @@ def _printed_to_pdf(filename: str, where: dict | None) -> tuple[dict[int, int], 
     return mapping, (offsets[len(offsets) // 2] if offsets else None)
 
 
+def _candidate(meta: dict) -> dict:
+    return {
+        "document_id": meta.get("document_id"),
+        "filename": meta.get("filename"),
+        "repository": meta.get("source"),
+        "category": meta.get("category"),
+        "serial": meta.get("serial"),
+        "language": meta.get("language"),
+    }
+
+
+def _documents_named(filename: str, access_where: dict | None) -> dict[str, dict]:
+    """The visible documents whose ``filename`` is ``filename``: document_id -> one chunk's metadata."""
+    got = _collection.get(where=_and(access_where, {"filename": filename}), include=["metadatas"])
+    found: dict[str, dict] = {}
+    for meta in got.get("metadatas") or []:
+        meta = meta or {}
+        found.setdefault(str(meta.get("document_id")), meta)
+    return found
+
+
 def read_pages(
-    filename: str,
-    pages: list[int],
+    filename: str | None = None,
+    pages: list[int] | None = None,
     printed: bool = False,
     identity: RequestIdentity | None = None,
+    document_id: str | None = None,
 ) -> dict:
     """Return whole pages of one document, e.g. to follow "vedere … a pagina 84".
+
+    The document is the one ``document_id`` names, as ``search_documents``
+    reports it. ``filename`` is a fallback for a call without one: it is
+    read only when it names exactly one document the caller may see;
+    otherwise nothing is read and a ``note`` lists the ``candidates``, so two
+    documents with one name (an S3 object and a DocumentService file, or one
+    manual per machine) are never merged into one answer.
 
     ``printed=True`` treats ``pages`` as the numbers printed on the paper
     (what the manual's own cross-references use), mapped to PDF pages from
@@ -443,6 +697,8 @@ def read_pages(
 
         identity = _RequestIdentity()
 
+    if pages is None:
+        return {"error": "pages is required"}
     try:
         wanted = [int(p) for p in (pages if isinstance(pages, list) else [pages])][:_MAX_PAGES_PER_CALL]
     except (TypeError, ValueError):
@@ -450,14 +706,37 @@ def read_pages(
     if not wanted:
         return {"error": "pages must not be empty"}
 
-    doc_where = _and(build_where(identity), {"filename": filename})
-    logger.debug("read_pages: %r pages=%r printed=%s", filename, wanted, printed)  # document name: DEBUG
+    access_where = build_where(identity)
+    document_id = str(document_id).strip() if document_id else ""
+    if document_id:
+        label = document_id
+    elif filename:
+        named = _documents_named(str(filename), access_where)
+        if not named:
+            return {"results": [], "note": f"No readable pages found for {filename!r}."}
+        if len(named) > 1:
+            candidates = [_candidate(meta) for meta in list(named.values())[:_MAX_CANDIDATES]]
+            return {
+                "results": [],
+                "note": (
+                    f"{len(named)} documents are named {filename!r}. Nothing was read: call "
+                    "read_pages again with the `document_id` of the one you mean."
+                ),
+                "candidates": candidates,
+            }
+        document_id = next(iter(named))
+        label = str(filename)
+    else:
+        return {"error": "document_id is required (the `document_id` of a search_documents result)"}
+
+    doc_where = _and(access_where, {"document_id": document_id})
+    logger.debug("read_pages: %r pages=%r printed=%s", label, wanted, printed)  # document name: DEBUG
 
     requested = {p: p for p in wanted}
     if printed:
-        mapping, offset = _printed_to_pdf(filename, doc_where)
+        mapping, offset = _printed_to_pdf(document_id, doc_where)
         if not mapping and offset is None:
-            return {"results": [], "note": f"No readable pages found for {filename!r}."}
+            return {"results": [], "note": f"No readable pages found for {label!r}."}
         requested = {p: mapping.get(p, p + offset if offset is not None else p) for p in wanted}
 
     got = _collection.get(
@@ -475,7 +754,7 @@ def read_pages(
             entry["printed_page"] = asked
         results.append(entry)
     if not results:
-        return {"results": [], "note": f"Pages {wanted} not found in {filename!r}."}
+        return {"results": [], "note": f"Pages {wanted} not found in {label!r}."}
     return {"results": results}
 
 
@@ -611,7 +890,12 @@ TOOL_DEFINITIONS = [
                     },
                     "customer": {
                         "type": "string",
-                        "description": "Optional customer name filter.",
+                        "description": (
+                            "Optional customer name filter, matched exactly against the "
+                            "stored name. If no document matches, the search is repeated "
+                            "without it and the result has a `note`: then check each "
+                            "result's `customer` before attributing it."
+                        ),
                     },
                     "language": {
                         "type": "string",
@@ -637,14 +921,26 @@ TOOL_DEFINITIONS = [
                 "cross-reference ('vedere il sottocapitolo 9.5 a pagina 37', "
                 "'tabella a pagina 8'), to see a full table when a search result "
                 "shows only part of it, or to read the page before/after a hit. "
-                "Up to 4 pages per call."
+                "Up to 4 pages per call. Name the document by its `document_id` "
+                "from search_documents: several documents can share a filename."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "document_id": {
+                        "type": "string",
+                        "description": (
+                            "The `document_id` of a document returned by search_documents. "
+                            "Always pass it when you have it."
+                        ),
+                    },
                     "filename": {
                         "type": "string",
-                        "description": "The `filename` of a document returned by search_documents.",
+                        "description": (
+                            "Fallback, used only when there is no `document_id`: the document's "
+                            "`filename`. If several documents have it, nothing is read and the "
+                            "candidates are listed; retry with the right `document_id`."
+                        ),
                     },
                     "pages": {
                         "type": "array",
@@ -660,7 +956,7 @@ TOOL_DEFINITIONS = [
                         ),
                     },
                 },
-                "required": ["filename", "pages"],
+                "required": ["pages"],
             },
         },
     },
@@ -670,6 +966,24 @@ _HANDLERS = {
     "search_documents": search_documents,
     "read_pages": read_pages,
 }
+
+
+# The parameters each tool's schema declares as text.
+_TEXT_ARGS = {
+    tool["function"]["name"]: frozenset(
+        name for name, spec in tool["function"]["parameters"]["properties"].items() if spec.get("type") == "string"
+    )
+    for tool in TOOL_DEFINITIONS
+}
+
+
+def _numbers_to_text(name: str, args: dict) -> dict:
+    """``args`` with whole numbers turned into text where the tool expects text.
+
+    The schema is not enforced on the model, which sometimes sends a serial
+    as ``90001`` instead of ``"90001"``.
+    """
+    return {k: str(v) if type(v) is int and k in _TEXT_ARGS[name] else v for k, v in args.items()}
 
 
 def make_dispatch(
@@ -707,7 +1021,7 @@ def make_dispatch(
         if name == "search_documents" and default_serial and not args.get("serial"):
             args = {**args, "serial": default_serial}
         try:
-            result = handler(identity=bound_identity, **args)
+            result = handler(identity=bound_identity, **_numbers_to_text(name, args))
         except TypeError as exc:
             result = {"error": f"Bad arguments for {name}: {exc}"}
         except Exception as exc:  # broad on purpose: never crash the chat loop

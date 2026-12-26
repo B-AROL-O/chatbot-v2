@@ -1,4 +1,4 @@
-"""MCP endpoint: the exposed domains' tools over streamable HTTP at ``/mcp`` (ADR 0006).
+"""MCP endpoint: the exposed domains' tools over streamable HTTP at ``/mcp`` (ADR 0008).
 
 Imported only by ``create_app`` when ``MCP_ENABLED`` is on, so with it off no ``mcp``
 module is loaded. The tools are the ones the chat endpoint gives its LLM: each domain's
@@ -12,7 +12,7 @@ token gets a 401 pointing at the Protected Resource Metadata. ``AUTH_MODE=dev``:
 the documents domain's dispatcher is bound to it per call, as ``documents_domain_for`` does
 for a chat: ``access_filter`` stays the gate, so no argument can widen access.
 
-Besides tools: document pages as resources (``docsvc://documents/{filename}/page/{page}``,
+Besides tools: document pages as resources (``docsvc://documents/{document_id}/page/{page}``,
 read through ``read_pages`` under the same identity), the CDO schema as a resource, and each
 exposed domain's system prompt as a prompt. Every request is counted in the metrics recorder
 (``sme_chatbot.mcp.*``, each tool call also in ``gen_ai.execute_tool.duration``), and with
@@ -169,26 +169,28 @@ def tool_result(raw: str) -> types.CallToolResult:
 
 # --- Resources and prompts -----------------------------------------------------
 
-PAGE_URI_TEMPLATE = "docsvc://documents/{filename}/page/{page}"
-_PAGE_URI_RE = re.compile(r"^docsvc://documents/(?P<filename>[^/]+)/page/(?P<page>\d+)$")
+# Keyed by document_id, as search_documents reports it: a filename can name several
+# documents (an S3 object and a DocumentService file, one manual per machine).
+PAGE_URI_TEMPLATE = "docsvc://documents/{document_id}/page/{page}"
+_PAGE_URI_RE = re.compile(r"^docsvc://documents/(?P<document_id>[^/]+)/page/(?P<page>\d+)$")
 CDO_SCHEMA_URI = "cdo://schema"
 CDO_DOMAIN_KEY = "sample_cdo"
 
 
-def page_uri(filename: str, page: int) -> str:
+def page_uri(document_id: str, page: int) -> str:
     """The resource URI of one page of a document, as ``PAGE_URI_TEMPLATE`` expands it."""
-    return PAGE_URI_TEMPLATE.format(filename=quote(filename, safe=""), page=page)
+    return PAGE_URI_TEMPLATE.format(document_id=quote(document_id, safe=""), page=page)
 
 
 def _not_found(uri: str) -> MCPError:
     return MCPError(types.INVALID_PARAMS, "Resource not found", {"uri": uri})
 
 
-def _read_page(uri: str, filename: str, page: int, identity: RequestIdentity) -> types.ReadResourceResult:
+def _read_page(uri: str, document_id: str, page: int, identity: RequestIdentity) -> types.ReadResourceResult:
     """One page through ``read_pages``: a page the caller may not see reads as not found."""
     from sme_chatbot.tools.docsvc_rag import read_pages
 
-    result = read_pages(filename, [page], identity=identity)
+    result = read_pages(document_id=document_id, pages=[page], identity=identity)
     hits = result.get("results") or []
     if not hits:
         raise _not_found(uri)
@@ -348,7 +350,7 @@ def build_server(
                     title="Document page",
                     uri_template=PAGE_URI_TEMPLATE,
                     description=(
-                        "One whole PDF page of a document in the library, by the `filename` and `page` "
+                        "One whole PDF page of a document in the library, by the `document_id` and `page` "
                         "a search_documents result reports. Only documents you may see are found."
                     ),
                     mime_type="text/markdown",
@@ -370,8 +372,8 @@ def build_server(
                 identity = identity_of(ctx.request)
             except PermissionError as exc:
                 raise _not_found(uri) from exc
-            filename, page = unquote(match["filename"]), int(match["page"])
-            return await anyio.to_thread.run_sync(_read_page, uri, filename, page, identity)
+            document_id, page = unquote(match["document_id"]), int(match["page"])
+            return await anyio.to_thread.run_sync(_read_page, uri, document_id, page, identity)
         raise _not_found(uri)
 
     async def list_prompts(_ctx: ServerRequestContext, _params: types.PaginatedRequestParams | None) -> types.ListPromptsResult:

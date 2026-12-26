@@ -10,16 +10,44 @@ name = "sme-chatbot"
 version = "0.0.0"
 description = "SME Chatbot: FastAPI backend and Gradio frontend for chatting over a company's own data (RAG + SQL tool calling)"
 requires-python = ">=3.13"
+# Only what every part of the package needs (config.py). The rest is in the
+# dependency groups below, one per role.
 dependencies = [
+    "python-dotenv>=1.2.2",
+]
+
+[project.scripts]
+sme-chatbot-api = "sme_chatbot.api.main:cli"
+sme-chatbot-eval = "sme_chatbot.eval.cli:main"
+sme-chatbot-eval-retrieval = "sme_chatbot.eval.retrieval:main"
+sme-chatbot-eval-trend = "sme_chatbot.eval.trend:main"
+sme-ingest-docsvc = "sme_chatbot.ingestion.ingest_docsvc:main"
+sme-ingest-s3 = "sme_chatbot.ingestion.ingest_s3:main"
+sme-fetch-model = "sme_chatbot.fetch_model:main"
+
+# One group per role, so that each can be installed without the others' packages:
+#   uv sync --no-default-groups --group backend
+# A plain `uv sync` installs them all (default-groups below).
+# tests/unit/test_role_dependencies.py keeps them apart.
+[dependency-groups]
+# Vector stores and the models that run locally (local_models.py, fetch_model.py):
+# shared by the backend and the ingestors.
+retrieval = [
     "chromadb>=1.0.0",
-    "fastapi>=0.115",
-    "gradio>=6.18.0",
+    "huggingface-hub>=1.0",
+    "numpy>=2",
+    "onnxruntime>=1.26",
+    "tokenizers>=0.22",
+]
+# sme-chatbot-api, and the eval CLIs.
+backend = [
+    { include-group = "retrieval" },
+    "fastapi>=0.168",
     "httpx>=0.27",
     "langfuse>=4.14.0",
+    # MCP endpoint at /mcp (api/mcp_server.py, ADR 0008); imported only with MCP_ENABLED.
     "mcp>=2.4",
-    "msal>=1.37.0",
     "openai>=2.41.1",
-    "openpyxl>=3.1",
     # Optional OTLP export of metrics and logs (src/sme_chatbot/telemetry, issue #22).
     # Already in the lock through langfuse and chromadb; declared here because the
     # backend imports them itself.
@@ -29,36 +57,39 @@ dependencies = [
     # SDK: each version pins the SDK's opentelemetry-semantic-conventions release.
     "opentelemetry-instrumentation-logging>=0.67b1",
     "opentelemetry-sdk>=1.46",
+    # Checks the Entra ID tokens in api/auth.py.
+    "pyjwt[crypto]>=2.15",
+    "sse-starlette>=2.1",
+    "uvicorn>=0.30",
+]
+# sme-ingest-docsvc, sme-ingest-s3 and ingest_sample_*.py.
+ingest = [
+    { include-group = "retrieval" },
+    # S3-compatible object store client for sme-ingest-s3 (issue #49); imported
+    # lazily inside clients/s3.py.
+    "boto3>=1.35",
+    "httpx>=0.27",
+    "msal>=1.37.0",
     # PyMuPDF 2.x ships the `pymupdf4llm` module inside the `pymupdf` wheel;
     # the `pymupdf4llm` 2.x distribution on PyPI is an empty shim with no
     # dependencies, so depending on it alone installs neither module.
     "pymupdf>=2.0",
-    "pytest>=9.1.1",
     "python-docx>=1.1",
-    "python-dotenv>=1.2.2",
-    "python-jose[cryptography]>=3.3",
-    "requests>=2.32",
-    "sentence-transformers>=3.0.0",
-    "sse-starlette>=2.1",
-    # Pinned as a direct dependency (transitively required by
-    # sentence-transformers) solely so `[tool.uv.sources]` below can redirect
-    # it to the CPU-only wheel index — see the comment there.
-    "torch>=2.0",
-    "uvicorn>=0.30",
 ]
-
-[project.scripts]
-sme-chatbot-api = "sme_chatbot.api.main:cli"
-sme-chatbot-eval = "sme_chatbot.eval.cli:main"
-sme-chatbot-eval-retrieval = "sme_chatbot.eval.retrieval:main"
-sme-chatbot-eval-trend = "sme_chatbot.eval.trend:main"
-sme-ingest-docsvc = "sme_chatbot.ingestion.ingest_docsvc:main"
-
-[dependency-groups]
+# frontends/gradio_app.py, which imports nothing from sme_chatbot.
+frontend = [
+    "gradio>=6.18.0",
+    "httpx>=0.27",
+]
+# db/etl.py.
+etl = [
+    "openpyxl>=3.1",
+]
 dev = [
     "httpx2>=2.9.1",
-    "pytest>=8.0",
+    "pytest>=9.1.1",
     "pytest-asyncio>=0.24",
+    "pyyaml>=6.0",
     "respx>=0.21",
 ]
 
@@ -75,17 +106,9 @@ markers = [
     "ratelimit: tests that exercise API rate-limiting behavior",
 ]
 
-# CPU-only PyTorch: sentence-transformers pulls in torch transitively (for the
-# embedding model used by cdo_rag/manuals_rag/docsvc_rag). The default PyPI
-# Linux wheel bundles CUDA runtime libraries (~2 GB of nvidia-* packages) that
-# this project never uses — inference-only, no GPU. Point torch at the
-# official CPU-only wheel index so `uv sync`/`uv lock` (and the Docker image
-# built from it) stay small. See:
-# https://docs.astral.sh/uv/guides/integration/pytorch/#configuring-cpu-only-pytorch
-[tool.uv.sources]
-torch = [{ index = "pytorch-cpu" }]
-
-[[tool.uv.index]]
-name = "pytorch-cpu"
-url = "https://download.pytorch.org/whl/cpu"
-explicit = true
+[tool.uv]
+default-groups = "all"
+# chromadb requires the Kubernetes client (82 MB) but only its distributed server
+# uses it; the stores here are local directories. The marker is never true, so
+# the package is left out of the lock.
+override-dependencies = ["kubernetes; python_version < '3'"]

@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-19
+- **Amended by:** [0007](0007-local-models-run-on-onnx-runtime.md) (the default embedding provider)
 
 ## Context
 

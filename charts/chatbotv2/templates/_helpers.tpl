@@ -41,6 +41,18 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- printf "%s:%s" .Values.image.repository (include "chatbotv2.imageTag" .) }}
 {{- end }}
 
+{{/* The frontend's and the ingestor's images. `image` is read with defaults: values kept from a chart
+     older than 0.6.0 by `helm upgrade --reuse-values` don't have it. */}}
+{{- define "chatbotv2.gradioImage" -}}
+{{- $image := .Values.gradio.image | default dict }}
+{{- printf "%s:%s" ($image.repository | default "ghcr.io/b-arol-o/chatbotv2-gradio") ($image.tag | default (include "chatbotv2.imageTag" .)) }}
+{{- end }}
+
+{{- define "chatbotv2.ingestionImage" -}}
+{{- $image := .Values.ingestion.image | default dict }}
+{{- printf "%s:%s" ($image.repository | default "ghcr.io/b-arol-o/chatbotv2-ingest") ($image.tag | default (include "chatbotv2.imageTag" .)) }}
+{{- end }}
+
 {{- define "chatbotv2.serviceAccountName" -}}
 {{- if .Values.serviceAccount.create }}
 {{- default (include "chatbotv2.fullname" .) .Values.serviceAccount.name }}
@@ -54,6 +66,15 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- .Values.existingSecret | default (printf "%s-secrets" (include "chatbotv2.fullname" .)) }}
 {{- end }}
 
+{{/* gradio.auth is read as `(.Values.gradio.auth | default dict)` in every template: values kept from
+     a chart older than 0.5.0 by `helm upgrade --reuse-values` don't have it. */}}
+
+{{/* Name of the Secret holding the frontend's login password: the operator's, or the chart's.
+     Only the Gradio container reads it, never the backend. */}}
+{{- define "chatbotv2.gradioAuthSecretName" -}}
+{{- (.Values.gradio.auth | default dict).existingSecret | default (printf "%s-gradio-auth" (include "chatbotv2.fullname" .)) }}
+{{- end }}
+
 {{/* True when there is a Secret to mount at all. */}}
 {{- define "chatbotv2.hasSecret" -}}
 {{- if or .Values.existingSecret .Values.secrets }}true{{ end }}
@@ -63,9 +84,21 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- .Values.persistence.existingClaim | default (printf "%s-data" (include "chatbotv2.fullname" .)) }}
 {{- end }}
 
-{{/* The settings that may only come from a Secret. */}}
-{{- define "chatbotv2.secretKeys" -}}
-LLM_API_TOKEN DOCSVC_READ_CLIENT_SECRET LANGFUSE_PUBLIC_KEY LANGFUSE_SECRET_KEY HF_TOKEN OTEL_EXPORTER_OTLP_HEADERS OTEL_EXPORTER_OTLP_METRICS_HEADERS OTEL_EXPORTER_OTLP_LOGS_HEADERS
+{{/* The settings that may only come from a Secret: the backend's, then the ingestor's. */}}
+{{- define "chatbotv2.backendSecretKeys" -}}
+LLM_API_TOKEN LANGFUSE_PUBLIC_KEY LANGFUSE_SECRET_KEY HF_TOKEN OTEL_EXPORTER_OTLP_HEADERS OTEL_EXPORTER_OTLP_METRICS_HEADERS OTEL_EXPORTER_OTLP_LOGS_HEADERS
+{{- end }}
+{{- define "chatbotv2.ingestionSecretKeys" -}}
+DOCSVC_READ_CLIENT_SECRET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY
+{{- end }}
+
+{{/* Blank variables for the secrets, given as a space-separated list, that a container does not use.
+     Both read the whole Secret with envFrom, which `env` overrides. */}}
+{{- define "chatbotv2.blankSecrets" -}}
+{{- range $i, $name := splitList " " . }}{{ if $i }}
+{{ end }}- name: {{ $name }}
+  value: ""
+{{- end }}
 {{- end }}
 
 {{/* Where the documents-domain prompt is mounted. */}}
@@ -87,7 +120,7 @@ Included once, from the ConfigMap template.
 {{- if and .Values.existingSecret .Values.secrets }}
 {{- fail "set either existingSecret or secrets, not both: the backend reads one Secret" }}
 {{- end }}
-{{- $secretKeys := splitList " " (include "chatbotv2.secretKeys" .) }}
+{{- $secretKeys := splitList " " (printf "%s %s" (include "chatbotv2.backendSecretKeys" .) (include "chatbotv2.ingestionSecretKeys" .)) }}
 {{- range $key, $_ := .Values.config }}
 {{- if has $key $secretKeys }}
 {{- fail (printf "config.%s is a secret: move it to secrets (or to existingSecret)" $key) }}
@@ -104,6 +137,37 @@ Included once, from the ConfigMap template.
 {{- fail (printf "gradio.config.%s is set by the chart" $key) }}
 {{- end }}
 {{- end }}
+{{- range $key := list "GRADIO_AUTH_USERNAME" "GRADIO_AUTH_PASSWORD" }}
+{{- if or (hasKey $.Values.config $key) (hasKey $.Values.gradio.config $key) (hasKey $.Values.secrets $key) }}
+{{- fail (printf "%s: set the frontend's login with gradio.auth, which keeps the password in a Secret only the frontend reads" $key) }}
+{{- end }}
+{{- end }}
+{{- with .Values.gradio.auth }}
+{{- if and .password .existingSecret }}
+{{- fail "set either gradio.auth.password or gradio.auth.existingSecret, not both" }}
+{{- end }}
+{{- if and .username (not (or .password .existingSecret)) }}
+{{- fail "gradio.auth.username needs a password: set gradio.auth.password, or gradio.auth.existingSecret naming a Secret with the key GRADIO_AUTH_PASSWORD" }}
+{{- end }}
+{{- if and (not .username) (or .password .existingSecret) }}
+{{- fail "gradio.auth.password / gradio.auth.existingSecret need gradio.auth.username" }}
+{{- end }}
+{{- if and .username $.Values.gradio.enabled }}
+{{- if gt (int $.Values.gradio.replicaCount) 1 }}
+{{- fail "gradio.auth needs gradio.replicaCount: 1: each replica keeps its logins in its own memory, so one does not recognize a login made on another" }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $images := list }}
+{{- if .Values.gradio.enabled }}{{ $images = append $images (include "chatbotv2.gradioImage" .) }}{{ end }}
+{{- if .Values.ingestion.enabled }}{{ $images = append $images (include "chatbotv2.ingestionImage" .) }}{{ end }}
+{{- range $images }}
+{{- /* The version a tag starts with, without a suffix such as -rc1. Other tags (latest, a commit) can't be judged. */}}
+{{- $version := regexFind "^v?[0-9]+\\.[0-9]+(\\.[0-9]+)?" (last (splitList ":" .)) }}
+{{- if and $version (semverCompare "<=2.6.0" $version) }}
+{{- fail (printf "%s does not exist: up to 2.6.0 one image ran every role. Set image.tag to a newer release, or use the chart from the tag chatbotv2/v2.6.0" .) }}
+{{- end }}
+{{- end }}
 {{- if and .Values.documentsDomain.systemPrompt (hasKey .Values.config "DOCUMENTS_SYSTEM_PROMPT_FILE") }}
 {{- fail "set either documentsDomain.systemPrompt or config.DOCUMENTS_SYSTEM_PROMPT_FILE, not both" }}
 {{- end }}
@@ -118,6 +182,10 @@ Included once, from the ConfigMap template.
 {{- $mcpHosts := list }}
 {{- range splitList "," (.Values.config.MCP_ALLOWED_HOSTS | default "" | toString) }}
 {{- $mcpHosts = append $mcpHosts (trim . | lower) }}
+{{- end }}
+{{- $apiServiceType := .Values.api.service.type | default "ClusterIP" }}
+{{- if and (ne $apiServiceType "ClusterIP") (ne $authMode "jwt") }}
+{{- fail (printf "api.service.type=%s makes the api reachable from outside the cluster, but config.AUTH_MODE is %q: that mode trusts every caller. Set AUTH_MODE=jwt to expose the api, or use ClusterIP" $apiServiceType $authMode) }}
 {{- end }}
 {{- if gt (int .Values.api.replicaCount) 1 }}
 {{- if not .Values.persistence.enabled }}

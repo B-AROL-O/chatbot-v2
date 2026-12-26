@@ -920,7 +920,9 @@ def test_unrecoverable_exception_yields_single_terminal_error_event():
 
     assert len(events) == 1
     assert isinstance(events[0], ErrorEvent)
-    assert "boom: connection refused" in events[0].message
+    # The exception text is logged, never sent: it can name internal hosts.
+    assert "connection refused" not in events[0].message
+    assert events[0].message.startswith("Internal error (ref ")
 
 
 def test_a_content_filter_block_yields_a_readable_error_not_the_raw_azure_json(azure_content_filter_error, caplog):
@@ -1007,7 +1009,8 @@ def test_unrecoverable_exception_mid_stream_yields_error_event():
     # been emitted before the failure, but the stream must end in exactly one
     # ErrorEvent and nothing after it.
     assert isinstance(events[-1], ErrorEvent)
-    assert "stream dropped" in events[-1].message
+    assert "stream dropped" not in events[-1].message  # logged, not sent
+    assert events[-1].message.startswith("Internal error (ref ")
     assert sum(isinstance(e, ErrorEvent) for e in events) == 1
 
 

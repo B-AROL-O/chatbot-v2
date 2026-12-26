@@ -19,6 +19,8 @@ import re
 
 from dotenv import load_dotenv
 
+from sme_chatbot.index_params import EMBEDDING_MODEL
+
 # Load .env (if present) before reading any variable below. Safe to call
 # repeatedly / when no .env file exists (no-op).
 load_dotenv()
@@ -107,6 +109,11 @@ CHAT_PRE_SEARCH_RESULTS = _get_optional("CHAT_PRE_SEARCH_RESULTS", int)
 DEFAULT_TOOL_CONCURRENCY = 4
 CHAT_TOOL_CONCURRENCY = _get_positive_int("CHAT_TOOL_CONCURRENCY", DEFAULT_TOOL_CONCURRENCY)
 
+# Address `sme-chatbot-api` listens on. Loopback by default, because AUTH_MODE defaults to dev,
+# which answers anyone. In a container it must be 0.0.0.0 to be reachable from outside it: the
+# Dockerfile sets that, and what is published is decided there (compose ports, Service).
+API_HOST = os.environ.get("API_HOST", "").strip() or "127.0.0.1"
+
 # --- Auth ----------------------------------------------------------------
 
 # "dev" or "jwt", any case (normalised here, validated by ``check_auth_settings``). The check
@@ -120,7 +127,8 @@ JWT_TENANT_ID = os.environ.get("JWT_TENANT_ID", "").strip()
 JWT_AUDIENCE = os.environ.get("JWT_AUDIENCE", "").strip()
 # A chat request without a `scope` sees no documents (documents domain) when true. Off by
 # default, so clients that send no scope (the Gradio frontend, the eval runner) keep
-# searching the whole library; turn it on where a trusted client always sends one.
+# searching the whole library; turn it on where a trusted client always sends one. When true,
+# the sample domains, which ignore the scope, are served only if ENABLED_DOMAINS names them.
 REQUIRE_SCOPE = _get_bool("REQUIRE_SCOPE", "false")
 # An app role the token's ``roles`` claim must contain (jwt mode); empty = no role check. Without
 # it, any app or user of the tenant that obtains a token for the audience is accepted, unless the
@@ -159,6 +167,11 @@ def check_auth_settings(auth_mode: str, tenant_id: str, audience: str, required_
         raise ValueError(f"JWT_REQUIRED_ROLE={required_role!r} is a placeholder: set the app role's value, or leave it empty")
 
 
+# --- Embedding model -------------------------------------------------------
+
+# Directory of the embedding model's files, written by sme-fetch-model.
+EMBEDDING_MODEL_DIR = os.environ.get("EMBEDDING_MODEL_DIR", "").strip() or f"data/models/{EMBEDDING_MODEL}"
+
 # --- ChromaDB collections --------------------------------------------------
 
 CHROMA_CDO_DIR = os.environ.get("CHROMA_CDO_DIR", "data/chroma_cdo_db")
@@ -185,11 +198,12 @@ DOCUMENTS_DOMAIN_TITLE = os.environ.get("DOCUMENTS_DOMAIN_TITLE", "").strip()
 DOCUMENTS_SYSTEM_PROMPT_FILE = os.environ.get("DOCUMENTS_SYSTEM_PROMPT_FILE", "").strip()
 
 # Comma-separated domain keys the backend serves, e.g. "documents". Empty = every registered
-# domain (the sample ones included), as before. Any other domain is absent: /health does not
-# list it and POST /chat/message answers 422. A key that names no domain stops startup.
+# domain (the sample ones included), or only the documents domain with REQUIRE_SCOPE. Any
+# other domain is absent: /health does not list it and POST /chat/message answers 422. A key
+# that names no domain stops startup.
 ENABLED_DOMAINS = os.environ.get("ENABLED_DOMAINS", "").strip()
 
-# --- MCP endpoint (api/mcp_server.py, ADR 0006) -----------------------------
+# --- MCP endpoint (api/mcp_server.py, ADR 0008) -----------------------------
 
 # Serve the exposed domains' tools to MCP clients over streamable HTTP at /mcp, with
 # the same AUTH_MODE as /chat/message. Off by default: until the jwt claim mapping
@@ -233,6 +247,13 @@ LEXICAL_INDEX_PATH = os.environ.get("LEXICAL_INDEX_PATH", "").strip() or os.path
     CHROMA_DOCSVC_DIR, "lexical_fts.sqlite3"
 )
 
+# Cross-encoder that reranks the search candidates, in ONNX format: a Hugging Face model id
+# or a local directory, e.g. "onnx-community/bge-reranker-v2-m3-ONNX". Empty (the default) =
+# no reranking.
+# Its order is blended with the retrievers' order, it does not replace it. It scores up to
+# 40 candidates per search, which takes seconds on a CPU.
+RERANKER_MODEL = os.environ.get("RERANKER_MODEL", "").strip()
+
 # Load the retrieval stores at API startup instead of on the first request,
 # in a background thread: "off" (the default), "on" (load the
 # model, open the collections, run one query of each kind) or "full" ("on",
@@ -259,6 +280,34 @@ DOCSVC_READ_CLIENT_ID = os.environ.get("DOCSVC_READ_CLIENT_ID", "")
 DOCSVC_READ_CLIENT_SECRET = os.environ.get("DOCSVC_READ_CLIENT_SECRET", "")
 DOCSVC_VERIFY_SSL = _get_bool("DOCSVC_VERIFY_SSL", "true")
 DOCSVC_USER_ID = os.environ.get("DOCSVC_USER_ID", "")
+
+# --- S3-compatible object store (ingestion, issue #49) ----------------------
+
+# Second source of the documents domain: `sme-ingest-s3` indexes the PDF/DOCX/DOC
+# objects of one bucket (Cubbit DS3, MinIO, AWS S3, ...) into the same collection
+# as DocumentService. See docs/procedures/s3-ingestion.md.
+S3_ENDPOINT_URL = os.environ.get("S3_ENDPOINT_URL", "").strip()
+S3_REGION = os.environ.get("S3_REGION", "").strip() or "us-east-1"
+S3_BUCKET = os.environ.get("S3_BUCKET", "").strip()
+# Only keys starting with this are listed; filenames are stored relative to it.
+S3_PREFIX = os.environ.get("S3_PREFIX", "").strip()
+S3_ACCESS_KEY_ID = os.environ.get("S3_ACCESS_KEY_ID", "").strip()
+S3_SECRET_ACCESS_KEY = os.environ.get("S3_SECRET_ACCESS_KEY", "").strip()
+# "auto" (the default), "path" (most self-hosted stores, e.g. MinIO) or "virtual".
+S3_ADDRESSING_STYLE = _get_choice("S3_ADDRESSING_STYLE", ("auto", "path", "virtual"))
+S3_VERIFY_SSL = _get_bool("S3_VERIFY_SSL", "true")
+# CA bundle file for a private endpoint; takes precedence over S3_VERIFY_SSL.
+S3_CA_BUNDLE = os.environ.get("S3_CA_BUNDLE", "").strip()
+# Where an object's business keys come from when its user metadata
+# (x-amz-meta-serial, ...) lacks them: placeholders matched against the key
+# relative to S3_PREFIX; an object whose metadata disagrees with it is
+# skipped. Empty = user metadata only.
+S3_KEY_PATTERN = os.environ.get("S3_KEY_PATTERN", "{category}/{serial}/{filename}").strip()
+# Stored as the chunks' `source` (shown as the citation's repository); --prune
+# only ever deletes chunks carrying it.
+S3_SOURCE_LABEL = os.environ.get("S3_SOURCE_LABEL", "").strip() or "S3"
+# Larger objects are skipped.
+S3_MAX_OBJECT_MB = _get_positive_int("S3_MAX_OBJECT_MB", 200)
 
 # --- Langfuse (LLM observability) ------------------------------------------
 

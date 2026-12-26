@@ -1,4 +1,4 @@
-"""The MCP endpoint (``api/mcp_server.py``, ADR 0006) over real HTTP through ``create_app``.
+"""The MCP endpoint (``api/mcp_server.py``, ADR 0008) over real HTTP through ``create_app``.
 
 JSON-RPC is posted to ``/mcp`` with the FastAPI ``TestClient`` (which runs the lifespan, so
 the MCP session manager is up). Tokens are signed with a throwaway RSA key served as the
@@ -14,12 +14,12 @@ import sys
 import time
 from dataclasses import replace
 
+import jwt
 import numpy as np
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
-from jose import jwk, jwt
 
 import sme_chatbot.api.auth as auth_mod
 import sme_chatbot.api.main as main_mod
@@ -295,10 +295,8 @@ def _key_pair(kid: str):
     private_pem = private.private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
     )
-    public_pem = private.public_key().public_bytes(
-        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
-    )
-    return private_pem, {**jwk.construct(public_pem, "RS256").to_dict(), "kid": kid}
+    # No "alg", like the keys Entra publishes.
+    return private_pem, {**jwt.algorithms.RSAAlgorithm.to_jwk(private.public_key(), as_dict=True), "kid": kid}
 
 
 _PRIVATE, _PUBLIC = _key_pair("k1")
@@ -436,7 +434,7 @@ def test_the_cdo_schema_is_a_resource():
 def test_document_pages_are_a_resource_template():
     with _client() as client:
         templates = _result(_rpc(client, "resources/templates/list"))["resourceTemplates"]
-    assert [t["uriTemplate"] for t in templates] == ["docsvc://documents/{filename}/page/{page}"]
+    assert [t["uriTemplate"] for t in templates] == ["docsvc://documents/{document_id}/page/{page}"]
 
 
 def test_resources_follow_the_exposed_domains(monkeypatch):
@@ -452,21 +450,42 @@ def test_a_page_resource_honours_the_identity(seeded_library):
     from sme_chatbot.api.mcp_server import page_uri
 
     with _client() as client:
-        allowed = _result(_rpc(client, "resources/read", {"uri": page_uri("manual_a.pdf", 1)}))
-        secret = _rpc(client, "resources/read", {"uri": page_uri("secret.pdf", 1)}).json()
+        allowed = _result(_rpc(client, "resources/read", {"uri": page_uri("doc-A", 1)}))
+        secret = _rpc(client, "resources/read", {"uri": page_uri("doc-S", 1)}).json()
     assert "47 Nm" in allowed["contents"][0]["text"]
     assert secret["error"]["code"] == -32602
 
 
-def test_page_uris_round_trip_filenames_with_spaces_and_slashes():
-    from sme_chatbot.api.mcp_server import _PAGE_URI_RE, page_uri
-
-    uri = page_uri("Manuale 90001/IT.pdf", 12)
-    assert uri == "docsvc://documents/Manuale%2090001%2FIT.pdf/page/12"
-    match = _PAGE_URI_RE.match(uri)
+def test_page_uris_round_trip_ids_with_spaces_and_slashes():
     from urllib.parse import unquote
 
-    assert (unquote(match["filename"]), int(match["page"])) == ("Manuale 90001/IT.pdf", 12)
+    from sme_chatbot.api.mcp_server import _PAGE_URI_RE, page_uri
+
+    uri = page_uri("s3:manuali/90001 IT.pdf", 12)
+    assert uri == "docsvc://documents/s3%3Amanuali%2F90001%20IT.pdf/page/12"
+    match = _PAGE_URI_RE.match(uri)
+    assert (unquote(match["document_id"]), int(match["page"])) == ("s3:manuali/90001 IT.pdf", 12)
+
+
+def test_a_page_resource_reads_one_of_two_documents_with_the_same_filename(seeded_library, monkeypatch):
+    """Keyed by document_id, a page is found even when another document shares its filename."""
+    from sme_chatbot.api.mcp_server import page_uri
+    from sme_chatbot.tools import docsvc_rag
+
+    docsvc_rag._collection.add(
+        ids=["doc-B::v1::p1::c0"],
+        documents=["Coppia di serraggio della testa: 52 Nm (matricola 90002)."],
+        metadatas=[_meta("doc-B", "manual_a.pdf", "90001")],
+        embeddings=_FakeModel().encode(["x"]).tolist(),
+    )
+    monkeypatch.setattr(
+        auth_mod, "dev_identity", lambda _u: RequestIdentity(user_id="bob", permitted_document_ids=["doc-A", "doc-B"])
+    )
+    with _client() as client:
+        a = _result(_rpc(client, "resources/read", {"uri": page_uri("doc-A", 1)}))
+        b = _result(_rpc(client, "resources/read", {"uri": page_uri("doc-B", 1)}))
+    assert "47 Nm" in a["contents"][0]["text"] and "52 Nm" not in a["contents"][0]["text"]
+    assert "52 Nm" in b["contents"][0]["text"]
 
 
 def test_each_exposed_domain_has_its_system_prompt_as_a_prompt():

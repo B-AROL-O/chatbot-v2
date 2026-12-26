@@ -239,7 +239,7 @@ def test_a_content_filter_error_event_is_reported_as_a_filter_block():
     assert "flagged" not in events[0].message
 
 
-def test_a_failed_response_ends_on_an_error():
+def test_a_failed_response_ends_on_an_error(caplog):
     failed = SimpleNamespace(
         type="response.failed",
         response=SimpleNamespace(error=SimpleNamespace(code="server_error", message="upstream broke")),
@@ -249,7 +249,12 @@ def test_a_failed_response_ends_on_an_error():
     events = run(client)
 
     assert [type(e) for e in events] == [ErrorEvent]
-    assert events[0].message == "upstream broke"
+    # The provider's reason goes to the log under the same ref, not to the client.
+    assert events[0].message.startswith("Internal error (ref ")
+    assert "upstream broke" not in events[0].message
+    ref = events[0].message.split("ref ", 1)[1].split(")", 1)[0]
+    record = next(r for r in caplog.records if ref in r.getMessage())
+    assert "upstream broke" in str(record.exc_info[1])
 
 
 # ---------------------------------------------------------------------------

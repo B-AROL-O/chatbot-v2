@@ -7,11 +7,15 @@ document library — through one FastAPI backend and a thin Gradio frontend.
 
 See `AGENTS.md` for the full architecture/coding-conventions doc.
 
-**Container image:**
-[`ghcr.io/b-arol-o/chatbotv2`](https://github.com/B-AROL-O/chatbot-v2/pkgs/container/chatbotv2),
-public, for `linux/amd64` and `linux/arm64`. Each
-[release](https://github.com/B-AROL-O/chatbot-v2/releases) publishes a version
-tag (e.g. `2.1.0`) and moves `latest`.
+**Container images:** one per role, public, for `linux/amd64` and `linux/arm64`.
+Each [release](https://github.com/B-AROL-O/chatbot-v2/releases) publishes the three
+with its version as the tag, and a stable one moves `latest`. Up to 2.6.0,
+`chatbotv2` ran every role.
+
+- [`ghcr.io/b-arol-o/chatbotv2`](https://github.com/B-AROL-O/chatbot-v2/pkgs/container/chatbotv2):
+  the backend
+- `ghcr.io/b-arol-o/chatbotv2-gradio`: the Gradio frontend
+- `ghcr.io/b-arol-o/chatbotv2-ingest`: the ingestion commands
 
 ## Architecture
 
@@ -24,21 +28,23 @@ runtime reads. Dashed edges are optional or mode-dependent.
 ```mermaid
 flowchart TD
     subgraph Clients
-        Gradio["frontends/gradio_app.py<br/>Gradio UI (:7860)"]
+        Gradio["frontends/gradio_app.py<br/>Gradio UI (:7860)<br/>image chatbotv2-gradio"]
         EvalCli["sme-chatbot-eval<br/>(eval runner)"]
         McpClient["MCP clients<br/>(Claude Code, Claude Desktop, ...)"]
     end
 
-    subgraph Backend["src/sme_chatbot — FastAPI backend (:8000)"]
+    subgraph Backend["src/sme_chatbot — FastAPI backend (:8000), image chatbotv2"]
         API["api/main.py<br/>GET /health · GET /config<br/>POST /chat/message (SSE)"]
-        Auth["api/auth.py<br/>AUTH_MODE = dev | jwt<br/>→ RequestIdentity"]
+        Auth["api/auth.py<br/>AUTH_MODE = dev | jwt (fails closed)<br/>JWT_REQUIRED_ROLE<br/>→ RequestIdentity"]
+        Scope["scope.machines → permitted serials<br/>(REQUIRE_SCOPE)"]
+        Domains["core/domains.py<br/>ENABLED_DOMAINS<br/>DOCUMENTS_DOMAIN_* (key, title, prompt)"]
         Mcp["api/mcp_server.py<br/>POST /mcp (streamable HTTP)<br/>(MCP_ENABLED)"]
         Loop["core/chat.py: stream_chat()<br/>streaming tool-call loop"]
         SQL["tools/cdo_sql.py<br/>query_cdo_db (read-only)"]
         CdoRag["tools/cdo_rag.py<br/>search_docs"]
         ManualsRag["tools/manuals_rag.py<br/>search_manuals"]
-        DocsvcRag["tools/docsvc_rag.py<br/>search_documents · read_pages<br/>(dense + BM25, RRF-fused)"]
-        Filter["tools/access_filter.py<br/>identity + serial → Chroma where"]
+        DocsvcRag["tools/docsvc_rag.py<br/>search_documents<br/>(dense + BM25, RRF-fused)<br/>read_pages (by document_id)"]
+        Filter["tools/access_filter.py<br/>identity + scope + matricola<br/>→ Chroma where"]
         Lexical["tools/lexical_index.py<br/>BM25 candidates<br/>(RETRIEVAL_MODE=hybrid)"]
         Telemetry["telemetry/<br/>metrics recorder + log handler<br/>(OTEL_*_ENABLED)"]
     end
@@ -54,7 +60,7 @@ flowchart TD
         CdoDb[("cdo.db<br/>SQLite")]
         CdoChroma[("chroma_cdo_db/<br/>cdo_docs")]
         ManualsChroma[("chroma_manuals_db/<br/>manuals")]
-        DocsvcChroma[("chroma_docsvc_db/<br/>docsvc")]
+        DocsvcChroma[("chroma_docsvc_db/<br/>docsvc<br/>(DocumentService + S3)")]
         LexDb[("chroma_docsvc_db/<br/>lexical_fts.sqlite3")]
     end
 
@@ -68,7 +74,10 @@ flowchart TD
     Mcp -.->|"identity-bound"| DocsvcRag
     API --> Auth
     Auth -.-> Entra
-    API -->|"domain + identity"| Loop
+    Auth --> Scope
+    API -->|"domain"| Domains
+    Domains -->|"system prompt + tools"| Loop
+    Scope -->|"identity"| Loop
     Loop <-->|"completions + tool calls"| LLM
     Loop -.-> Langfuse
     API -.->|"per request"| Telemetry
@@ -78,7 +87,7 @@ flowchart TD
     Loop -->|"sample_cdo"| SQL
     Loop -->|"sample_cdo"| CdoRag
     Loop -->|"sample_manuals"| ManualsRag
-    Loop -->|"documents"| DocsvcRag
+    Loop -->|"documents<br/>(DOCUMENTS_DOMAIN_KEY)"| DocsvcRag
 
     SQL --> CdoDb
     CdoRag --> CdoChroma
@@ -97,13 +106,23 @@ flowchart TD
 - With `MCP_ENABLED`, MCP clients call the same tools directly at `/mcp`,
   with the same auth and access filter and no LLM of ours in the loop: their
   own model reasons over the results. Off by default; see
-  [ADR 0006](docs/adr/0006-mcp-server-inside-the-backend-raw-tools-only.md).
+  [ADR 0008](docs/adr/0008-mcp-server-inside-the-backend-raw-tools-only.md).
 - The request's `domain` picks the system prompt and toolset
   (`core/domains.py`); the LLM decides which of those tools to call, and the
   loop executes them and feeds the results back until the LLM answers.
-- In the `documents` domain the caller's identity, plus the machine serial
-  the conversation names (if exactly one), is turned into a Chroma `where`
-  filter the LLM never sees. Keyword (BM25) hits are only candidate
+  `ENABLED_DOMAINS` limits which domains are served (with `REQUIRE_SCOPE`
+  on, only the documents domain unless it names others), and
+  `DOCUMENTS_DOMAIN_KEY`, `DOCUMENTS_DOMAIN_TITLE` and
+  `DOCUMENTS_SYSTEM_PROMPT_FILE` rename the documents domain and replace its
+  prompt.
+- Auth fails closed: an unknown `AUTH_MODE`, or `jwt` mode without
+  `JWT_AUDIENCE` and a GUID `JWT_TENANT_ID`, stops the API at startup. In
+  `jwt` mode, `JWT_REQUIRED_ROLE` serves only tokens carrying that app role.
+- In the `documents` domain the caller's identity, narrowed by the request's
+  `scope.machines` (required when `REQUIRE_SCOPE` is on), plus the machine
+  serial the conversation names (if exactly one), is turned into a Chroma
+  `where` filter the LLM never sees. `read_pages` reads one document, chosen
+  by its `document_id`. Keyword (BM25) hits are only candidate
   ids: they are re-fetched from Chroma under that same filter, so the
   lexical index is never the access gate.
 - With `OTEL_METRICS_ENABLED` / `OTEL_LOGS_ENABLED` the backend pushes
@@ -111,7 +130,7 @@ flowchart TD
   collector, configured with the standard `OTEL_*` variables; both are off by
   default and never on a request's path. See
   [docs/procedures/docker-deployment.md](docs/procedures/docker-deployment.md#exporting-metrics-and-logs-over-otlp).
-- Embeddings are computed locally with `sentence-transformers`
+- Embeddings are computed locally with ONNX Runtime
   (`paraphrase-multilingual-MiniLM-L12-v2`), both at ingestion and at query
   time; only chat completions go to the remote LLM.
 
@@ -124,6 +143,7 @@ flowchart LR
         CdoDocs["data/input/CDO/<br/>CDO documents"]
         Manuals["data/input/manuals/<br/>machine manuals"]
         DocSvc["DocumentService<br/>REST API"]
+        Bucket["S3-compatible bucket<br/>(Cubbit DS3, MinIO, AWS S3)"]
     end
 
     Entra["Entra ID<br/>(MSAL client credentials)"]
@@ -131,7 +151,10 @@ flowchart LR
     ETL["db/init_db.py + db/etl.py"]
     IngCdo["ingest_sample_cdo.py<br/>(legacy, local dir)"]
     IngManuals["ingest_sample_manuals.py<br/>(legacy, local dir)"]
-    IngDocsvc["sme-ingest-docsvc<br/>ingestion/ingest_docsvc.py<br/>+ clients/docsvc.py"]
+    subgraph Ingest["image chatbotv2-ingest"]
+        IngDocsvc["sme-ingest-docsvc<br/>ingestion/ingest_docsvc.py<br/>+ clients/docsvc.py"]
+        IngS3["sme-ingest-s3<br/>ingestion/ingest_s3.py<br/>+ clients/s3.py"]
+    end
 
     CdoDb[("data/cdo.db")]
     CdoChroma[("data/chroma_cdo_db/")]
@@ -145,11 +168,16 @@ flowchart LR
     DocSvc -->|"list documents,<br/>presigned download"| IngDocsvc
     IngDocsvc -->|"access token"| Entra
     IngDocsvc -->|"chunk + embed"| DocsvcChroma
+    Bucket -->|"list, read metadata,<br/>download (read-only key)"| IngS3
+    IngS3 -->|"chunk + embed<br/>(source = S3)"| DocsvcChroma
     DocsvcChroma -->|"sme-ingest-docsvc<br/>--build-lexical-index"| LexDb
 ```
 
-`sme-ingest-docsvc` is the main pipeline. The two `ingest_sample_*.py`
-scripts are for developers without DocumentService credentials, and
+`sme-ingest-docsvc` is the main pipeline. `sme-ingest-s3` adds the documents
+of an S3-compatible bucket to the same collection, with the same access rules
+(see [`docs/procedures/s3-ingestion.md`](docs/procedures/s3-ingestion.md)).
+The two `ingest_sample_*.py` scripts are for developers without
+DocumentService credentials, and
 `scripts/import_sample_*.sh` can unpack pre-downloaded inputs into
 `data/input/` (see [Quickstart](#quickstart)). The keyword index is rebuilt
 from the chunks already in Chroma, with no DocumentService access and no
@@ -159,6 +187,7 @@ re-embedding.
 
 ```bash
 uv sync
+uv run sme-fetch-model                   # embedding model, about 480 MB -> data/models/
 
 # 1. Build the structured data (SQLite) — requires Excel files in data/input/CDO/
 uv run python db/init_db.py
@@ -169,7 +198,7 @@ cp .env.example .env   # edit DOCSVC_* creds, plus LLM_BASE_URL / LLM_API_TOKEN 
 uv run sme-ingest-docsvc --limit 5       # -> data/chroma_docsvc_db
 
 # 3. Start the backend
-uv run sme-chatbot-api                   # FastAPI on http://localhost:8000
+uv run sme-chatbot-api                   # FastAPI on http://localhost:8000 (this machine only, see API_HOST)
 
 # 4. Start the Gradio frontend (separate terminal)
 uv run python frontends/gradio_app.py     # http://localhost:7860
@@ -266,21 +295,22 @@ DocumentService ingestion, eval, logging, log shipping) are documented in
 ## Docker Compose
 
 ```bash
-docker compose pull        # the released image, ghcr.io/b-arol-o/chatbotv2:latest
+docker compose pull        # the released images
 docker compose up          # chatbot-api on :8000, chatbot-gradio on :7860
+docker compose run --rm chatbot-ingest sme-ingest-docsvc --limit 5   # ingestion, on request
 ```
 
-Both services run the same image; `chatbot-gradio` only overrides the run
-command. Set `CHATBOT_IMAGE=ghcr.io/b-arol-o/chatbotv2:<version>` to pin a
-release, or run `docker compose build` to build the multi-stage, `uv`-based,
-CPU-only `Dockerfile` from your checkout instead. See
+Set `CHATBOT_VERSION=<version>` in `.env` to pin a release.
+
+The CPU-only `Dockerfile` in your checkout builds one image per role: `backend` (the
+default target), `gradio` and `ingest`. See
 [`docs/procedures/docker-deployment.md`](docs/procedures/docker-deployment.md) for the full
-walkthrough (build args, port conflicts, useful commands).
+walkthrough (building, port conflicts, useful commands).
 
 ## Kubernetes
 
 The Helm chart in [`charts/chatbotv2/`](charts/chatbotv2/) deploys the
-released image: the backend, the optional Gradio frontend, their settings and
+released images: the backend, the optional Gradio frontend, their settings and
 the data volume.
 
 ```bash

@@ -30,15 +30,16 @@ def _sse(event: str, payload: dict) -> list[str]:
 
 
 class _FakeResponse:
-    def __init__(self, lines: list[str], status_code: int = 200):
+    def __init__(self, lines: list[str], status_code: int = 200, body: bytes = b"boom"):
         self.status_code = status_code
         self._lines = lines
+        self._body = body
 
     def iter_lines(self):
         return iter(self._lines)
 
     def read(self) -> bytes:  # only used on the non-200 path
-        return b"boom"
+        return self._body
 
     def __enter__(self):
         return self
@@ -50,9 +51,10 @@ class _FakeResponse:
 class _FakeClient:
     """Stand-in for ``httpx.Client``: context manager exposing ``.stream()``."""
 
-    def __init__(self, lines: list[str], status_code: int = 200):
+    def __init__(self, lines: list[str], status_code: int = 200, body: bytes = b"boom"):
         self._lines = lines
         self._status_code = status_code
+        self._body = body
         self.requests: list[dict] = []
 
     def __call__(self, *args, **kwargs):  # httpx.Client(timeout=...)
@@ -66,7 +68,7 @@ class _FakeClient:
 
     def stream(self, method, url, json=None, headers=None):
         self.requests.append({"method": method, "url": url, "json": json})
-        return _FakeResponse(self._lines, self._status_code)
+        return _FakeResponse(self._lines, self._status_code, self._body)
 
 
 @pytest.fixture
@@ -145,3 +147,30 @@ def test_an_error_after_tokens_keeps_the_partial_answer(run_stream):
     ]
 
     assert run_stream(lines)[-1] == "Prima del primo avviamento\n\n⚠️ The answer was stopped partway"
+
+
+# ---------------------------------------------------------------------------
+# A request the backend refuses for its size
+# ---------------------------------------------------------------------------
+
+
+def _refusal(field: str) -> bytes:
+    return json.dumps({"detail": [{"type": "string_too_long", "loc": ["body", field], "msg": "..."}]}).encode()
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected"),
+    [
+        (422, _refusal("message"), gradio_app._MESSAGE_TOO_LONG),
+        (422, _refusal("history"), gradio_app._CONVERSATION_TOO_LONG),
+        (413, b"Content Too Large", gradio_app._CONVERSATION_TOO_LONG),
+        # Not about size: the generic message, as before.
+        (422, json.dumps({"detail": "Unknown domain: 'x'"}).encode(), None),
+        (422, b"not json", None),
+        (500, _refusal("message"), None),
+    ],
+)
+def test_a_refusal_for_size_says_what_to_do(monkeypatch, status, body, expected):
+    monkeypatch.setattr(gradio_app.httpx, "Client", _FakeClient([], status, body))
+    answer = list(stream_chat_response("domanda", [], "documents", api_url="http://api"))
+    assert answer == [expected or gradio_app._friendly_backend_down_message("http://api")]

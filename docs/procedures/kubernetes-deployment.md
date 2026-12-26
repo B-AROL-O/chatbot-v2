@@ -4,8 +4,14 @@ How to run the sme-chatbot on a Kubernetes cluster with the Helm chart in
 [`charts/chatbotv2/`](../../charts/chatbotv2/). For a single host, Docker
 Compose is simpler: see [`docker-deployment.md`](docker-deployment.md).
 
-The chart deploys the released image `ghcr.io/b-arol-o/chatbotv2`, by default
-the release given by the chart's `appVersion`:
+The chart deploys the released images, one per role, by default those of the
+release given by the chart's `appVersion`:
+
+| Role | Image | Values key |
+| --- | --- | --- |
+| backend | `ghcr.io/b-arol-o/chatbotv2` | `image` |
+| frontend | `ghcr.io/b-arol-o/chatbotv2-gradio` | `gradio.image` |
+| ingestion | `ghcr.io/b-arol-o/chatbotv2-ingest` | `ingestion.image` |
 
 | Object | What it runs |
 | --- | --- |
@@ -14,11 +20,12 @@ the release given by the chart's `appVersion`:
 | PersistentVolumeClaim `<release>-chatbotv2-data` | `/app/data`: the SQLite database and the Chroma stores |
 | ConfigMap `<release>-chatbotv2-config` | the backend's settings |
 | Secret `<release>-chatbotv2-secrets` | the backend's secret settings, unless you bring your own |
+| Secret `<release>-chatbotv2-gradio-auth` | the frontend's login password (`gradio.auth.password`), read by the frontend only; only when set |
 | CronJob `<release>-chatbotv2-ingest` | DocumentService ingestion, run on demand (optional) |
 | Ingress `<release>-chatbotv2` | optional |
 
 Requirements: Helm 3 or 4, and a cluster that can pull from `ghcr.io`
-(the image is public). The image is built for `linux/amd64` and
+(the images are public). They are built for `linux/amd64` and
 `linux/arm64`.
 
 ---
@@ -49,7 +56,12 @@ and the API. A missing or contradictory value stops the install with a message
 naming the value to fix (for example
 `llm.baseUrl is required: the OpenAI-compatible endpoint (LLM_BASE_URL)`).
 
-To deploy another release, set `image.tag` (e.g. `--set image.tag=2.0.0`).
+To deploy another release, set `image.tag`, which sets the version of the three
+images. It must be newer than 2.6.0: up to then one image ran every role, and the
+chart refuses those versions. To install one of them, use the chart from its tag,
+for example `chatbotv2/v2.6.0`.
+
+To pull from your own registry, set the `repository` of all three images.
 
 ---
 
@@ -65,10 +77,16 @@ values. [`values.yaml`](../../charts/chatbotv2/values.yaml) documents each key.
 | any other backend setting (`AUTH_MODE`, `RETRIEVAL_WARMUP`, `DOCSVC_*`, `LANGFUSE_*`, `OTEL_*`, ...) | `config`, e.g. `config: {AUTH_MODE: jwt}` |
 | `DOCUMENTS_SYSTEM_PROMPT_FILE` | `documentsDomain.systemPrompt`: the prompt text itself, mounted as a file |
 | `GRADIO_TITLE`, `GRADIO_USER_ID` | `gradio.title`, `gradio.userId` |
+| `GRADIO_AUTH_USERNAME`, `GRADIO_AUTH_PASSWORD` | `gradio.auth.username`, and `gradio.auth.password` or a Secret you manage named by `gradio.auth.existingSecret` (key `GRADIO_AUTH_PASSWORD`). See [Exposing the services](#exposing-the-services) |
 
 The chart keeps secrets in their place. It refuses a secret setting under
-`config`. The Gradio frontend gets only the backend URL and its own settings,
-never the backend's settings or secrets, and never `CHATBOT_SHARE=true`. The
+`config`. The backend and the ingestion Job read the same Secret, but each gets only
+the settings it uses: the DocumentService and S3 credentials are blank in the backend,
+and the others are blank in the Job. The Gradio frontend gets only the backend URL and its own settings,
+never the backend's settings or secrets, and never `CHATBOT_SHARE=true`. Its
+one secret, the `gradio.auth` password, sits in a Secret of its own that the
+backend never reads; the chart refuses it under `config`, `gradio.config` and
+`secrets`. The
 exceptions are `ENABLED_DOMAINS` and `DOCUMENTS_DOMAIN_KEY`: when `config`
 sets them, the frontend gets them too, so the domain list it falls back to
 while `/health` can't be reached matches what the backend serves. Set
@@ -169,6 +187,12 @@ volume. Set the `DOCSVC_*` settings in `config` and
 [`docsvc-ingestion.md`](docsvc-ingestion.md) for how to get them), and the
 command's arguments in `ingestion.args`.
 
+To index an S3-compatible bucket instead, set
+`ingestion.command: ["sme-ingest-s3"]`, the `S3_*` settings in `config`, and
+`S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` in `secrets` (see
+[`s3-ingestion.md`](s3-ingestion.md)). One Job runs one ingestor; with both
+sources, create one Job per source, one after the other.
+
 **Stop the backend first.** Chroma's on-disk store must not be written by one
 process while another has it open. Scaling the backend back up afterwards
 makes it open the updated store fresh.
@@ -223,17 +247,26 @@ ingress:
         - chatbot.example.com
 ```
 
-**The Gradio frontend has no login.** It only works in `dev` mode (see
+**The Gradio frontend has no login unless you set `gradio.auth`.** It only
+works in `dev` mode (see
 [Authentication and the Gradio frontend](#authentication-and-the-gradio-frontend)),
-so whoever reaches it can query every document. Keep its host internal, or put
-authentication in front of it at the ingress: for example
+so whoever reaches it can query every document. `gradio.auth` adds a login
+page, but it is a basic gate, not a login per user: one username and password
+shared by everyone, with no lockout after failed tries, and every user reaches
+the backend as the same `gradio.userId`. With it, use a long random password
+and TLS on the ingress. The chart refuses it with `gradio.replicaCount` above 1,
+since each replica only knows the logins it took itself. For real per-user access, keep the host internal, or
+put authentication in front of it at the ingress: for example
 [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/), or the
 ingress-nginx `nginx.ingress.kubernetes.io/auth-url` and `auth-signin`
-annotations. The install notes warn when the ingress routes to the frontend.
+annotations. A `gradio.service.type` of `NodePort` or `LoadBalancer` goes
+around the ingress and its authentication. The install notes warn about an
+ingress that routes to a frontend without a login, and about such a Service
+type.
 
 **The API needs `AUTH_MODE=jwt` to be exposed.** In `dev` mode it trusts every
-caller, so the chart refuses an ingress path to `api` unless
-`config.AUTH_MODE` is `jwt`. Set `gradio.enabled: false` in that setup:
+caller, so the chart refuses an ingress path to `api`, and any
+`api.service.type` other than `ClusterIP`, unless `config.AUTH_MODE` is `jwt`. Set `gradio.enabled: false` in that setup:
 [`ci/api-only-values.yaml`](../../charts/chatbotv2/ci/api-only-values.yaml) is
 an example.
 
@@ -255,6 +288,13 @@ helm rollback chatbot -n chatbot       # previous revision, image tag included
 
 A chart from a newer checkout deploys its own `appVersion` unless
 `image.tag` is pinned. `GET /health` reports the running version.
+
+**To chart 0.6.0, the first with one image per role:**
+
+- If your values pin `image.tag` to 2.6.0 or older, change it.
+- If your values set `image.repository`, set `gradio.image.repository` and
+  `ingestion.image.repository` too. The backend's image no longer runs the
+  frontend or the ingestion.
 
 ---
 

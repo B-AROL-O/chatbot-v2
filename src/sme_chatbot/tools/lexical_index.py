@@ -243,6 +243,16 @@ class LexicalIndex:
             ]
         self._delete_rowids(conn, rowids)
 
+    def set_metadata(self, chunk_ids: Iterable[str], metadata: dict) -> None:
+        """Give rows already indexed the filter values of ``metadata``, leaving their text alone."""
+        conn = self._connect()
+        values = [_as_text(metadata.get(c)) for c in FILTER_COLUMNS]
+        conn.executemany(
+            f"UPDATE {META} SET {', '.join(f'{c} = ?' for c in FILTER_COLUMNS)} WHERE chunk_id = ?",
+            [(*values, chunk_id) for chunk_id in chunk_ids],
+        )
+        conn.commit()
+
     def delete_document(self, document_id: str, keep_ids: Iterable[str] = ()) -> None:
         """Remove a document's rows, except ``keep_ids`` (stale-version delete)."""
         conn = self._connect()

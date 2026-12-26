@@ -1,6 +1,6 @@
 # Releasing the Chatbot
 
-How to cut a release of `sme-chatbot` and pull the resulting image. Driven by
+How to cut a release of `sme-chatbot` and pull the resulting images. Driven by
 [`.github/workflows/release-chatbot.yml`](../../.github/workflows/release-chatbot.yml),
 triggered by pushing a tag.
 
@@ -12,20 +12,33 @@ Pushing a tag matching `chatbotv2/vMAJOR.MINOR.PATCH[-prerelease]` (e.g.
 `chatbotv2/v0.3.0`, `chatbotv2/v0.3.0-alpha.1`) runs the **Release Chatbot**
 workflow, which:
 
-1. Validates the tag and parses the version.
+1. Validates the tag, parses the version, and checks that `CHANGELOG.md` has a
+   section for it. Without one, a stable release stops here.
 2. Runs the test gate (`tests/unit`, `tests/backend_api`).
-3. Builds the Docker image for `linux/amd64` and `linux/arm64`, each on its
-   own runner (arm64 under QEMU, ~20 min), and pushes each untagged to GHCR
-   (GitHub Container Registry) at `ghcr.io/b-arol-o/chatbotv2`.
-4. Once both platforms are in, tags them as one multi-platform image with
-   the version. Non-prerelease tags additionally get `:latest`. If either
-   platform fails, nothing is tagged and no Release is created.
+3. Builds the three images below for `linux/amd64` and `linux/arm64`, one runner
+   per platform (arm64 under QEMU, up to 10 min), and pushes them untagged to GHCR
+   (GitHub Container Registry).
+4. Once every image is in for both platforms, tags each as one multi-platform
+   image with the version. If any build fails, nothing is tagged and no Release
+   is created. For a stable version, `latest` then moves on all three images, only
+   after all of them have their version tag.
 5. Creates a GitHub Release on the tag with auto-generated notes, unless one
    already exists (created in the Releases UI along with the tag).
-6. Appends a **Container image** section to the Release's notes: the image tag
-   linked to the GHCR package, the `docker pull` command, and the digest of
-   the multi-platform image. See
-   [The image in the release notes](#the-image-in-the-release-notes).
+6. Puts the version's `CHANGELOG.md` section at the top of the Release's notes,
+   as **Highlights**. See
+   [The highlights in the release notes](#the-highlights-in-the-release-notes).
+7. Appends a **Container images** section to the Release's notes: for each image,
+   the tag linked to its GHCR package, the digest of the multi-platform image, and
+   the `docker pull` command. See
+   [The images in the release notes](#the-images-in-the-release-notes).
+
+| Image | Dockerfile target | Runs |
+| --- | --- | --- |
+| `ghcr.io/b-arol-o/chatbotv2` | `backend` | the FastAPI backend |
+| `ghcr.io/b-arol-o/chatbotv2-gradio` | `gradio` | the Gradio frontend |
+| `ghcr.io/b-arol-o/chatbotv2-ingest` | `ingest` | the ingestion commands |
+
+Up to 2.6.0 there was only `chatbotv2`, which ran all three roles.
 
 The pipeline authenticates its own push with the ephemeral `GITHUB_TOKEN`
 (scoped via `permissions: packages: write` in the workflow) — no repo secret
@@ -36,13 +49,13 @@ is involved in publishing.
 ## Where the version lives
 
 There is **no version file to bump**. The tag is the version, and the release
-build stamps it into the image in three places:
+build stamps it into the images in three places:
 
 | Where | How to read it | Set by |
 | --- | --- | --- |
-| `GET /health` → `version`, and OpenAPI `info.version` | `curl -s http://<host>:8000/health` | `APP_VERSION` build arg → env var → `config.APP_VERSION` |
-| OCI image labels | `docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' <image>` | `docker build --label` in the release workflow's Build image step |
-| Image tag itself | `ghcr.io/b-arol-o/chatbotv2:0.3.0` | the pushed git tag |
+| `GET /health` → `version`, and OpenAPI `info.version` (backend only) | `curl -s http://<host>:8000/health` | `APP_VERSION` build arg → env var → `config.APP_VERSION` |
+| OCI image labels | `docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' <image>` | `docker build --label` in the release workflow's "Build & push" step |
+| Image tag itself | `ghcr.io/b-arol-o/chatbotv2:0.3.0`, the same on all three images | the pushed git tag |
 
 A build with no `APP_VERSION` build arg — any local `docker build`, or running
 the app from a checkout — reports `dev`. That is the intended signal for "not
@@ -77,13 +90,18 @@ Before tagging:
   is **no run** for that commit, it is because the merge touched none of the
   workflow's path filter (`src/sme_chatbot/**`, `frontends/**`,
   `tests/unit/**`, `tests/backend_api/**`, `pyproject.toml`, `uv.lock`,
-  `Dockerfile`, `scripts/release_notes_image.sh`, the workflow itself) — a
+  `Dockerfile`, `.dockerignore`, `scripts/check_image.sh`,
+  `scripts/release_notes_highlights.py`, `scripts/release_notes_image.sh`, the
+  workflow itself) — a
   docs-only commit, or one that changes only other scripts, cannot move the
   test gate, so an absent run there is expected, not a
   missing signal. For anything else, an absent run means the release gate
   has not been exercised: don't tag until one appears.
 - `uv run pytest tests/unit tests/backend_api` passes locally — the same gate
   the release workflow re-runs, so a local failure will fail the release too.
+- `CHANGELOG.md` on that commit has a `## X.Y.Z — YYYY-MM-DD` section for the
+  version, not `## Unreleased`. The release notes start with it, and the
+  workflow stops without it.
 - Decide the version. Check the latest tag: `git tag -l 'chatbotv2/v*' --sort=-v:refname | head -5`.
   The workflow warns (but doesn't block) if the new
   version isn't higher than the last one.
@@ -116,29 +134,59 @@ git ls-remote --tags origin | grep chatbotv2/v0.3.0
 
 Watch the run under **Actions → Release Chatbot**. On success:
 
-- A GitHub Release exists at the tag, with auto-generated notes and a
-  **Container image** section at the end. Wait for that section before
-  announcing the release: it is the last step of the run.
-- The image is at `ghcr.io/b-arol-o/chatbotv2:0.3.0`
+- A GitHub Release exists at the tag. Its notes start with **Highlights**,
+  then come the auto-generated notes, and a **Container images** section is at
+  the end. Wait for that section before announcing the release: it is the last
+  step of the run.
+- The three images are on GHCR with the version as their tag
   (and `:latest` if it wasn't a pre-release).
 
-Then confirm the image pulls **anonymously** — a green run proves the push,
-not that anyone can pull it:
+Then confirm that all three pull **anonymously** — a green run proves the push,
+not that anyone can pull them:
 
 ```bash
 docker logout ghcr.io
-docker pull ghcr.io/b-arol-o/chatbotv2:0.3.0
+for NAME in chatbotv2 chatbotv2-gradio chatbotv2-ingest; do
+  docker pull "ghcr.io/b-arol-o/$NAME:0.3.0"
+done
 ```
 
 `logout` first matters: a pull with your own stored credential succeeds even
 while the package is private, which hides the problem. If the pull says
 `unauthorized`, the package is not public yet — see
 [Making the package public](#making-the-package-public). Expect this on the
-**first release** to the package (and in a fork): GHCR creates the package
+**first release** to a package (and in a fork): GHCR creates the package
 private, whatever the repository's visibility. Visibility is set once per
-package; later releases keep it.
+package; later releases keep it. The three packages of this repository are
+already public.
 
-### The image in the release notes
+### The highlights in the release notes
+
+[`scripts/release_notes_highlights.py`](../../scripts/release_notes_highlights.py)
+puts the version's section of `CHANGELOG.md` at the top of the Release's notes,
+under `## Highlights`, with a link to the changelog. It joins the wrapped lines
+of each paragraph and list item, because GitHub keeps line breaks in release
+notes.
+
+- The text comes from the tagged commit. To correct it after the release, edit
+  the notes on GitHub, and `CHANGELOG.md` too.
+- Notes that already have a **Highlights** heading, for example written in the
+  Releases UI, are left as they are.
+- A pre-release needs no section of its own. Without one, it gets no
+  highlights.
+
+To add them by hand, run the script from a checkout of the tag, with a `gh`
+signed in to an account that can edit the repository's releases. Running it
+again is safe:
+
+```bash
+GH_REPO=B-AROL-O/chatbot-v2 scripts/release_notes_highlights.py chatbotv2/v0.3.0
+```
+
+With `--print` it only writes the section to the terminal, to paste into the
+notes.
+
+### The images in the release notes
 
 The workflow's last step,
 [`scripts/release_notes_image.sh`](../../scripts/release_notes_image.sh),
@@ -146,18 +194,22 @@ appends this to the Release's notes:
 
 ````markdown
 <!-- release-chatbot.yml: container image -->
-## Container image
+## Container images
 
-[`ghcr.io/b-arol-o/chatbotv2:0.3.0`](https://github.com/B-AROL-O/chatbot-v2/pkgs/container/chatbotv2) for linux/amd64 and linux/arm64.
+For linux/amd64 and linux/arm64:
+
+- [`ghcr.io/b-arol-o/chatbotv2:0.3.0`](https://github.com/B-AROL-O/chatbot-v2/pkgs/container/chatbotv2), digest `sha256:…`
+- [`ghcr.io/b-arol-o/chatbotv2-gradio:0.3.0`](https://github.com/B-AROL-O/chatbot-v2/pkgs/container/chatbotv2-gradio), digest `sha256:…`
+- [`ghcr.io/b-arol-o/chatbotv2-ingest:0.3.0`](https://github.com/B-AROL-O/chatbot-v2/pkgs/container/chatbotv2-ingest), digest `sha256:…`
 
 ```bash
 docker pull ghcr.io/b-arol-o/chatbotv2:0.3.0
+docker pull ghcr.io/b-arol-o/chatbotv2-gradio:0.3.0
+docker pull ghcr.io/b-arol-o/chatbotv2-ingest:0.3.0
 ```
-
-Digest: `sha256:…`
 ````
 
-The digest is the multi-platform index's: `docker pull
+Each digest is the multi-platform index's: `docker pull
 ghcr.io/b-arol-o/chatbotv2@<digest>` gets exactly this release on either
 platform, even if the version tag is ever moved. `:latest` is deliberately
 not mentioned, as it moves on to the next release.
@@ -171,7 +223,7 @@ section is written again, so:
 - Notes written in the Releases UI before the tag was pushed are kept: the
   section goes after them.
 
-#### Adding the image to the release notes by hand
+#### Adding the images to the release notes by hand
 
 For a release published before this step existed, or to repair the section.
 Re-running an old workflow run does not work: a re-run uses the workflow file
@@ -181,30 +233,36 @@ account that can edit the repository's releases:
 
 ```bash
 VERSION=0.3.0
-IMG=ghcr.io/b-arol-o/chatbotv2
-DIGEST=$(docker buildx imagetools inspect "$IMG:$VERSION" \
-         --format '{{json .Manifest}}' | jq -r .digest)
+IMAGES=()
+# up to 2.6.0: chatbotv2 only
+for NAME in chatbotv2 chatbotv2-gradio chatbotv2-ingest; do
+  IMG=ghcr.io/b-arol-o/$NAME
+  IMAGES+=("$IMG@$(docker buildx imagetools inspect "$IMG:$VERSION" \
+    --format '{{json .Manifest}}' | jq -r .digest)")
+done
 GH_REPO=B-AROL-O/chatbot-v2 scripts/release_notes_image.sh \
-  "chatbotv2/v$VERSION" "$IMG" "$DIGEST" linux/amd64,linux/arm64
+  "chatbotv2/v$VERSION" linux/amd64,linux/arm64 "${IMAGES[@]}"
 ```
 
-The image must pull anonymously for `imagetools inspect` to work without a
+The images must pull anonymously for `imagetools inspect` to work without a
 `docker login`. Running it again is safe: it replaces the section.
 
 ### After the release: point the Helm chart at it
 
 The Helm chart deploys its `appVersion` unless `image.tag` is set (see
-[`kubernetes-deployment.md`](kubernetes-deployment.md)). Once the image
-pulls, open a PR that sets `appVersion` in `charts/chatbotv2/Chart.yaml` to the
+[`kubernetes-deployment.md`](kubernetes-deployment.md)). Once the three images
+pull, open a PR that sets `appVersion` in `charts/chatbotv2/Chart.yaml` to the
 new version and bumps the chart's own `version`. The chart's CI installs it on
-kind with that image, so the PR also checks the release runs on Kubernetes.
+kind with those images, so the PR also checks the release runs on Kubernetes.
 
 ---
 
 ## Pulling the image
 
 The registry is **GHCR** (`ghcr.io`, GitHub's own container registry). The
-package is public, so it pulls anonymously, with no login and no token:
+three packages are public, so they pull anonymously, with no login and no token.
+The commands below are for the backend, `chatbotv2`; for the others, use
+`chatbotv2-gradio` or `chatbotv2-ingest`:
 
 ```bash
 docker pull ghcr.io/b-arol-o/chatbotv2:0.3.0
@@ -251,7 +309,8 @@ settings) — ask an owner of the package to grant it.
 Done once per package, by an owner of the organization, on `github.com`:
 
 1. Open the package page:
-   `https://github.com/orgs/B-AROL-O/packages/container/package/chatbotv2`.
+   `https://github.com/orgs/B-AROL-O/packages/container/package/chatbotv2`
+   (or `…/chatbotv2-gradio`, `…/chatbotv2-ingest`).
 2. **Package settings → Danger Zone → Change visibility → Public**, then type
    the package name to confirm. The change is not saved until it is
    confirmed: the page header should now read **Public**.
@@ -276,7 +335,7 @@ curl -s -w ' HTTP %{http_code}\n' \
 ## Rolling back
 
 There's no delete/unpublish step — roll back by pointing consumers at the
-previous version's tag:
+previous version's tag, the same one for all three images:
 
 ```bash
 docker pull ghcr.io/b-arol-o/chatbotv2:<previous-version>
@@ -300,6 +359,7 @@ explicit previous version tag instead of `:latest`.
 | Anonymous `docker pull` → `unauthorized` right after the first release | The package was created private — see [Making the package public](#making-the-package-public) |
 | `docker pull` → `unauthorized` | No `docker login` done yet, or your PAT lacks `read:packages` — see [Pulling the image](#pulling-the-image) |
 | `docker pull` → `unauthorized` even after login | Your account lacks read access to the package — ask a repo admin to grant it via the package's "Manage Actions access" settings |
-| The Release has no **Container image** section | The run failed or was cancelled before its last step, or the release predates it: add it by hand, see [Adding the image to the release notes by hand](#adding-the-image-to-the-release-notes-by-hand) |
-| The Release has two **Container image** sections | The marker comment was deleted while editing the notes by hand: delete the older section, then run the script again |
+| Only some of the images have the new version tag, and there is no Release | GHCR failed while the images were being tagged. `latest` has not moved, unless the log shows that the version tags were all done. Re-run the failed job within a day, while the digests it needs are kept |
+| The Release has no **Container images** section | The run failed or was cancelled before its last step, or the release predates it: add it by hand, see [Adding the images to the release notes by hand](#adding-the-images-to-the-release-notes-by-hand) |
+| The Release has two **Container images** sections | The marker comment was deleted while editing the notes by hand: delete the older section, then run the script again |
 | Push step fails in CI | GHCR (Packages) may not be enabled for the repo/org — see the archive fallback commented in the workflow (attach the image to the Release instead) |

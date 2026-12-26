@@ -14,9 +14,14 @@ spec:
       app.kubernetes.io/component: gradio
   template:
     metadata:
-      {{- with .Values.gradio.podAnnotations }}
+      {{- if or .Values.gradio.podAnnotations (.Values.gradio.auth | default dict).password }}
       annotations:
+        {{- if (.Values.gradio.auth | default dict).password }}
+        checksum/gradio-auth: {{ include (print $.Template.BasePath "/gradio-auth-secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with .Values.gradio.podAnnotations }}
         {{- toYaml . | nindent 8 }}
+        {{- end }}
       {{- end }}
       labels:
         {{- include "chatbotv2.selectorLabels" . | nindent 8 }}
@@ -38,7 +43,7 @@ spec:
       # the backend answers, like compose's depends_on: service_healthy.
       initContainers:
         - name: wait-for-api
-          image: {{ include "chatbotv2.image" . | quote }}
+          image: {{ include "chatbotv2.gradioImage" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command:
             - python
@@ -58,11 +63,11 @@ spec:
             {{- toYaml .Values.securityContext | nindent 12 }}
       containers:
         - name: gradio
-          image: {{ include "chatbotv2.image" . | quote }}
+          image: {{ include "chatbotv2.gradioImage" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          # Same image as the backend; only the command differs.
           command: ["python", "frontends/gradio_app.py"]
-          # Only what the frontend needs: no backend settings, no secrets.
+          # Only what the frontend needs: no backend settings, no backend
+          # secrets. Its own login password comes from its own Secret.
           env:
             - name: CHATBOT_API_URL
               value: {{ printf "http://%s-api:%v" (include "chatbotv2.fullname" .) .Values.api.service.port | quote }}
@@ -90,6 +95,17 @@ spec:
               value: {{ index $.Values.config $key | toString | quote }}
             {{- end }}
             {{- end }}
+            {{- with .Values.gradio.auth }}
+            {{- if .username }}
+            - name: GRADIO_AUTH_USERNAME
+              value: {{ .username | quote }}
+            - name: GRADIO_AUTH_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "chatbotv2.gradioAuthSecretName" $ }}
+                  key: GRADIO_AUTH_PASSWORD
+            {{- end }}
+            {{- end }}
             {{- range $key, $value := .Values.gradio.config }}
             - name: {{ $key }}
               value: {{ $value | toString | quote }}
@@ -98,21 +114,23 @@ spec:
             - name: http
               containerPort: 7860
               protocol: TCP
+          # GET / answers 200 with or without a login (the login page);
+          # GET /config answers 401 once gradio.auth is set.
           startupProbe:
             httpGet:
-              path: /config
+              path: /
               port: http
             periodSeconds: 5
             failureThreshold: 24
           readinessProbe:
             httpGet:
-              path: /config
+              path: /
               port: http
             periodSeconds: 10
             timeoutSeconds: 5
           livenessProbe:
             httpGet:
-              path: /config
+              path: /
               port: http
             periodSeconds: 30
             timeoutSeconds: 5

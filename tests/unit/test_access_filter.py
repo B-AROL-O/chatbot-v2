@@ -357,3 +357,16 @@ def test_permitted_serials_combine_with_other_restrictions_under_and():
             {"serial": {"$in": ["91123", "91999"]}},
         ]
     }
+
+
+def test_a_list_of_customer_names_becomes_an_in_clause():
+    where = build_where(RequestIdentity(), customer=["Harbor Springs LLC", "harbor springs, llc"])
+    assert where == {"customer": {"$in": ["harbor springs llc", "harbor springs, llc"]}}
+
+
+def test_a_single_customer_name_in_a_list_is_a_plain_equality():
+    assert build_where(RequestIdentity(), customer=["Harbor Springs LLC"]) == {"customer": "harbor springs llc"}
+
+
+def test_an_empty_customer_list_matches_nothing():
+    assert build_where(RequestIdentity(), customer=[]) == {"customer": {"$in": ["__none__"]}}

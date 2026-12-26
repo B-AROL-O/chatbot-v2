@@ -125,6 +125,15 @@ def test_the_setting_keeps_only_the_listed_domains():
     assert domains.enabled_keys(_REGISTERED, " documents , sample_cdo ") == ["sample_cdo", "documents"]
 
 
+def test_require_scope_keeps_only_the_documents_domain_unless_others_are_named(monkeypatch):
+    """The sample domains ignore the request's scope: with REQUIRE_SCOPE they would answer a
+    caller who may see nothing, so an empty setting no longer serves them."""
+    assert domains.enabled_keys(_REGISTERED, "", require_scope=True) == ["documents"]
+    assert domains.enabled_keys(_REGISTERED, "documents,sample_cdo", require_scope=True) == ["sample_cdo", "documents"]
+    monkeypatch.setattr(domains.config, "DOCUMENTS_DOMAIN_KEY", "tsr")
+    assert domains.enabled_keys(["sample_cdo", "sample_manuals", "tsr"], "", require_scope=True) == ["tsr"]
+
+
 @pytest.mark.parametrize("setting", ["document", "documents,sample_orders"])
 def test_a_key_that_names_no_domain_stops_startup(setting):
     with pytest.raises(ValueError, match="unknown domain"):
@@ -141,7 +150,7 @@ def _run(script: str, **env) -> subprocess.CompletedProcess:
     """``script`` in a fresh interpreter, with ``env`` over the defaults below."""
     return subprocess.run(
         [sys.executable, "-c", script],
-        env={**os.environ, "ENABLED_DOMAINS": "", "DOCUMENTS_DOMAIN_KEY": "", "AUTH_MODE": "dev", **env},
+        env={**os.environ, "ENABLED_DOMAINS": "", "DOCUMENTS_DOMAIN_KEY": "", "REQUIRE_SCOPE": "", "AUTH_MODE": "dev", **env},
         capture_output=True,
         text=True,
         check=False,
@@ -179,6 +188,20 @@ def test_a_backend_without_the_setting_serves_every_domain():
     out = _served_domains()
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == "['documents', 'sample_cdo', 'sample_manuals']"
+
+
+def test_a_backend_that_requires_a_scope_serves_only_the_documents_domain():
+    out = _served_domains(REQUIRE_SCOPE="true")
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "['documents']"
+    assert "not serving sample_cdo, sample_manuals" in out.stderr
+
+
+def test_a_backend_that_requires_a_scope_warns_about_a_named_sample_domain():
+    out = _served_domains(REQUIRE_SCOPE="true", ENABLED_DOMAINS="documents,sample_cdo")
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "['documents', 'sample_cdo']"
+    assert "serves sample_cdo, which ignore the request's scope" in out.stderr
 
 
 def test_a_backend_with_a_mistyped_domain_does_not_start():

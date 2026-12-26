@@ -8,6 +8,7 @@ pairs. Deliberately free of any web-framework import.
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass, field
 
 
@@ -78,6 +79,20 @@ class ErrorEvent:
     message: str
     #: Low-cardinality cause for the request metrics (``error.type``); never sent to the client.
     error_type: str | None = None
+
+
+def new_error_ref() -> str:
+    """A short id tying a client-facing error to its log record."""
+    return uuid.uuid4().hex[:8]
+
+
+def internal_error_message(ref: str) -> str:
+    """Client-facing text for an unexpected failure.
+
+    Exception text stays in the server log, never in a response: it can carry
+    file paths, internal hostnames or the LLM endpoint's own error body.
+    """
+    return f"Internal error (ref {ref}). The details are in the server log."
 
 
 # Union of everything ``stream_chat`` can yield.

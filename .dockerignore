@@ -8,9 +8,9 @@
 .claude/
 
 # Python caches
-__pycache__/
-*.pyc
-*.pyo
+**/__pycache__/
+**/*.pyc
+**/*.pyo
 .venv/
 .uv/
 

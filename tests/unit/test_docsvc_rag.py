@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -54,6 +55,7 @@ def docsvc_rag_module(tmp_path, monkeypatch):
     recomputed against the tmp path.
     """
     monkeypatch.setenv("CHROMA_DOCSVC_DIR", str(tmp_path / "chroma_docsvc_db"))
+    monkeypatch.setenv("RERANKER_MODEL", "")
 
     from sme_chatbot import config as config_module
 
@@ -141,7 +143,7 @@ _CHUNKS = [
 def _seed_and_patch(module, monkeypatch, chunks=_CHUNKS):
     """Seed the tmp Chroma collection and wire the module's lazy-loaded
     globals directly to the fake model + collection (bypassing
-    ``_ensure_loaded``'s real SentenceTransformer/model-download path)."""
+    ``_ensure_loaded``'s real model)."""
     import chromadb
 
     chroma_dir = module.CHROMA_DIR
@@ -334,6 +336,149 @@ def test_the_fallback_never_widens_access(docsvc_rag_module, monkeypatch):
     res = docsvc_rag_module.search_documents("coppia di serraggio vite M12", n_results=10, language="it", identity=identity)
 
     assert res["results"] == []
+
+
+# ---------------------------------------------------------------------------
+# customer filter: resolved to every stored spelling of the name asked about
+#, and retried without it when it still leaves nothing
+# ("harbor springs" vs "harbor springs llc").
+# ---------------------------------------------------------------------------
+
+
+def _customer_chunk(doc, customer, serial="62935", language="en", text="spindle rebuild, rust on four chucks"):
+    meta = {"document_id": doc, "version_id": "v1", "version_number": 1, "source": "Sharepoint", "category": "tsr",
+            "filename": f"{doc}.pdf", "page": 1, "chunk": 0, "serial": serial, "language": language,
+            "customer": customer}
+    return (f"{doc}::v1::p1::c0", text, meta)
+
+
+_HARBOR = [_customer_chunk("wo-llc", "harbor springs llc"), _customer_chunk("wo-comma", "harbor springs, llc")]
+
+
+@pytest.mark.parametrize(
+    ("name", "canonical"),
+    [
+        ("Harbor Springs, LLC", "harbor springs"),
+        ("harbor springs llc", "harbor springs"),
+        ("Northwind Beverages US Inc.", "northwind beverages us"),
+        ("Kestrel Company Ltd.", "kestrel"),
+        ("Vinagres de Prueba, S. L.", "vinagres de prueba"),
+        ("Vinagres de Prueba, S.L", "vinagres de prueba"),
+        ("Acqua Minerale S.p.A.", "acqua minerale"),
+        ("Harbor Springs-Eastfield", "harbor springs eastfield"),
+        ("LLC", "llc"),  # the first word is always kept
+    ],
+)
+def test_canonical_customer(docsvc_rag_module, name, canonical):
+    assert docsvc_rag_module.canonical_customer(name) == canonical
+
+
+@pytest.mark.parametrize("asked", ["Harbor Springs", "Harbor Springs LLC", "harbor springs, llc", "Harbor",
+                                   "Harbor Springs-Eastfield"])
+def test_a_customer_matches_every_spelling_of_its_name(docsvc_rag_module, monkeypatch, asked):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_HARBOR)
+
+    res = docsvc_rag_module.search_documents("spindle rebuild", n_results=10, customer=asked)
+
+    assert {r["document_id"] for r in res["results"]} == {"wo-llc", "wo-comma"}
+    assert {r["customer"] for r in res["results"]} == {"harbor springs llc", "harbor springs, llc"}
+    assert "note" not in res
+
+
+def test_another_customer_with_a_shared_word_is_not_matched(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=[*_HARBOR, _customer_chunk("wo-falls", "harbor falls water inc")])
+
+    res = docsvc_rag_module.search_documents("spindle rebuild", n_results=10, customer="Harbor Springs")
+
+    assert {r["document_id"] for r in res["results"]} == {"wo-llc", "wo-comma"}
+
+
+def test_an_exact_canonical_match_wins_over_longer_names(docsvc_rag_module, monkeypatch):
+    chunks = [_customer_chunk("wo-sbg", "summit bottling group llc"), _customer_chunk("wo-sbg-ca", "summit bottling group canada")]
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=chunks)
+
+    assert docsvc_rag_module.resolve_customer("Summit Bottling Group") == ["summit bottling group llc"]
+    assert sorted(docsvc_rag_module.resolve_customer("Summit")) == ["summit bottling group canada", "summit bottling group llc"]
+
+
+def test_a_too_short_customer_is_not_resolved(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_HARBOR)
+
+    assert docsvc_rag_module.resolve_customer("Ni") == []
+
+
+def test_new_customers_are_picked_up_when_the_cache_expires(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_HARBOR)
+    assert docsvc_rag_module.resolve_customer("Acme") == []
+    docsvc_rag_module._collection.add(ids=["wo-acme::v1::p1::c0"], documents=["x"], embeddings=_FakeModel().encode(["x"]).tolist(),
+                                      metadatas=[_customer_chunk("wo-acme", "acme foods inc")[2]])
+
+    assert docsvc_rag_module.resolve_customer("Acme") == []  # still cached
+    clock = docsvc_rag_module.time.monotonic() + docsvc_rag_module._CUSTOMER_CACHE_SECONDS + 1
+    monkeypatch.setattr(docsvc_rag_module.time, "monotonic", lambda: clock)
+    assert docsvc_rag_module.resolve_customer("Acme") == ["acme foods inc"]
+
+
+def test_a_customer_filter_that_leaves_nothing_is_retried_without_it(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_HARBOR)
+
+    res = docsvc_rag_module.search_documents("spindle rebuild", n_results=10, customer="Acme Foods")
+
+    assert {r["document_id"] for r in res["results"]} == {"wo-llc", "wo-comma"}
+    assert {r["customer"] for r in res["results"]} == {"harbor springs llc", "harbor springs, llc"}
+    # The model is told the results are not filtered, so it checks each one's customer
+    assert "NOT filtered by customer" in res["note"]
+    assert "'Acme Foods'" in res["note"]
+
+
+def test_customer_names_are_logged_at_debug_only(docsvc_rag_module, monkeypatch, caplog):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_HARBOR)
+
+    with caplog.at_level("DEBUG", logger=docsvc_rag_module.logger.name):
+        docsvc_rag_module.search_documents("spindle rebuild", customer="Acme Foods")
+        docsvc_rag_module.search_documents("spindle rebuild", customer="Harbor Springs")
+
+    for name in ("acme", "harbor"):
+        assert {r.levelname for r in caplog.records if name in r.getMessage().lower()} == {"DEBUG"}
+
+
+def test_the_customer_fallback_keeps_the_other_filters(docsvc_rag_module, monkeypatch):
+    chunks = [_customer_chunk("wo-62935", "harbor springs llc", serial="62935"),
+              _customer_chunk("wo-40211", "harbor springs llc", serial="40211")]
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=chunks)
+
+    res = docsvc_rag_module.search_documents("spindle rebuild", n_results=10, customer="Acme", serial="40211")
+
+    assert {r["document_id"] for r in res["results"]} == {"wo-40211"}
+    assert "note" in res
+
+
+def test_customer_and_language_filters_that_leave_nothing_are_both_dropped(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=[_customer_chunk("wo-it", "harbor springs llc", language="it")])
+
+    res = docsvc_rag_module.search_documents("spindle rebuild", n_results=10, customer="Acme", language="en")
+
+    assert {r["document_id"] for r in res["results"]} == {"wo-it"}
+    assert "note" in res
+
+
+@pytest.mark.parametrize("asked", ["Harbor Springs", "Acme"])
+def test_customer_matching_never_widens_access(docsvc_rag_module, monkeypatch, asked):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_HARBOR)
+    identity = RequestIdentity(permitted_document_ids=["wo-comma"])
+
+    res = docsvc_rag_module.search_documents("spindle rebuild", n_results=10, customer=asked, identity=identity)
+
+    assert {r["document_id"] for r in res["results"]} == {"wo-comma"}
+
+
+def test_no_note_when_the_fallback_finds_nothing_either(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_HARBOR)
+    identity = RequestIdentity(permitted_document_ids=[])
+
+    res = docsvc_rag_module.search_documents("spindle rebuild", n_results=10, customer="Acme", identity=identity)
+
+    assert res == {"results": []}
 
 
 # ---------------------------------------------------------------------------
@@ -544,6 +689,100 @@ def test_read_pages_caps_the_number_of_pages(docsvc_rag_module, monkeypatch):
     assert len(res["results"]) == docsvc_rag_module._MAX_PAGES_PER_CALL
 
 
+# Two documents with one filename (issue #63): a DocumentService manual and an
+# S3 object, for different machines, whose printed page numbers sit at
+# different offsets from the PDF pages.
+_SAME_NAME = "Manuale.pdf"
+
+
+def _same_name_chunks():
+    docsvc = {**_manual_meta("dsvc-1", 0, serial="90001", filename=_SAME_NAME), "source": "Sharepoint"}
+    s3 = {**_manual_meta("s3-abc", 0, serial="90002", filename=_SAME_NAME), "source": "S3"}
+    chunks = []
+    for pdf_page in range(1, 13):
+        # DocumentService: printed = pdf - 2. S3: printed = pdf - 4.
+        chunks.append(
+            (f"dsvc-1::v1::p{pdf_page}::c0", f"manuale 90001 pagina\n\n{pdf_page - 2}\n", {**docsvc, "page": pdf_page})
+        )
+        chunks.append(
+            (f"s3-abc::v1::p{pdf_page}::c0", f"manuale 90002 pagina\n\n{pdf_page - 4}\n", {**s3, "page": pdf_page})
+        )
+    return chunks
+
+
+def test_read_pages_by_document_id_never_mixes_in_a_same_name_document(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_same_name_chunks())
+    res = docsvc_rag_module.read_pages(document_id="s3-abc", pages=[5, 6])
+    assert [(r["document_id"], r["page"]) for r in res["results"]] == [("s3-abc", 5), ("s3-abc", 6)]
+    assert all("90002" in r["text"] for r in res["results"])
+
+
+def test_read_pages_printed_map_is_built_per_document_id(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_same_name_chunks())
+    read = docsvc_rag_module.read_pages
+    dsvc = read(document_id="dsvc-1", pages=[3], printed=True)["results"]
+    s3 = read(document_id="s3-abc", pages=[3], printed=True)["results"]
+    assert [(r["document_id"], r["page"], r["printed_page"]) for r in dsvc] == [("dsvc-1", 5, 3)]
+    assert [(r["document_id"], r["page"], r["printed_page"]) for r in s3] == [("s3-abc", 7, 3)]
+    assert {key[0] for key in docsvc_rag_module._printed_maps} == {"dsvc-1", "s3-abc"}
+
+
+def test_read_pages_by_an_ambiguous_filename_reads_nothing_and_lists_the_candidates(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_same_name_chunks())
+    res = docsvc_rag_module.read_pages(_SAME_NAME, [5])
+    assert res["results"] == []
+    assert "document_id" in res["note"]
+    assert {(c["document_id"], c["repository"], c["serial"]) for c in res["candidates"]} == {
+        ("dsvc-1", "Sharepoint", "90001"),
+        ("s3-abc", "S3", "90002"),
+    }
+
+
+def test_read_pages_by_filename_counts_only_the_documents_the_caller_may_see(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_same_name_chunks())
+    res = docsvc_rag_module.read_pages(_SAME_NAME, [5], identity=RequestIdentity(permitted_serials=["90002"]))
+    assert "candidates" not in res
+    assert [(r["document_id"], r["page"]) for r in res["results"]] == [("s3-abc", 5)]
+
+
+def test_read_pages_document_id_wins_over_filename(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_same_name_chunks())
+    res = docsvc_rag_module.read_pages(_SAME_NAME, [5], document_id="dsvc-1")
+    assert [r["document_id"] for r in res["results"]] == ["dsvc-1"]
+
+
+def test_read_pages_of_a_document_id_the_caller_may_not_see_reads_as_absent(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_same_name_chunks())
+    read = docsvc_rag_module.read_pages
+    hidden = read(document_id="dsvc-1", pages=[5], identity=RequestIdentity(permitted_serials=["90002"]))
+    assert hidden["results"] == []
+    assert "dsvc-1" in hidden["note"]
+    assert read(document_id="dsvc-1", pages=[5], printed=True, identity=RequestIdentity(permitted_serials=["90002"]))[
+        "results"
+    ] == []
+
+
+def test_read_pages_needs_a_document(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_same_name_chunks())
+    assert "document_id" in docsvc_rag_module.read_pages(pages=[5])["error"]
+    assert "pages" in docsvc_rag_module.read_pages(document_id="dsvc-1")["error"]
+
+
+def test_read_pages_takes_document_id_through_dispatch(docsvc_rag_module, monkeypatch):
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=_same_name_chunks())
+    dispatch = docsvc_rag_module.make_dispatch(RequestIdentity(permitted_serials=["90001", "90002"]))
+    out = json.loads(dispatch("read_pages", {"document_id": "s3-abc", "pages": [5]}))
+    assert [r["document_id"] for r in out["results"]] == ["s3-abc"]
+
+
+def test_read_pages_schema_offers_document_id_with_filename_as_fallback():
+    from sme_chatbot.tools.docsvc_rag import TOOL_DEFINITIONS
+
+    schema = next(t for t in TOOL_DEFINITIONS if t["function"]["name"] == "read_pages")["function"]["parameters"]
+    assert schema["required"] == ["pages"]
+    assert {"document_id", "filename"} <= schema["properties"].keys()
+
+
 # ---------------------------------------------------------------------------
 # Machine scoping (plan WP2a)
 # ---------------------------------------------------------------------------
@@ -637,6 +876,47 @@ def _serial_chunks(*serials):
     ]
 
 
+def _dispatch_recording_the_where(docsvc_rag_module, monkeypatch, args, identity=None):
+    """Dispatch one search_documents call with a stubbed library; return (result, where filters used)."""
+    wheres = []
+
+    def fake_search(query, n_results, identity, category, serial, customer, language):
+        where = docsvc_rag_module.build_where(
+            identity, category=category, serial=serial, customer=customer, language=language
+        )
+        wheres.append(where)
+        return [("id-1", "text", {"document_id": "doc-1"}, 0.1)]
+
+    monkeypatch.setattr(docsvc_rag_module, "_ensure_loaded", lambda: None)
+    monkeypatch.setattr(docsvc_rag_module, "_known_customers", list)
+    monkeypatch.setattr(docsvc_rag_module, "_search", fake_search)
+    return json.loads(docsvc_rag_module.make_dispatch(identity)("search_documents", args)), wheres
+
+
+def test_a_serial_sent_as_a_number_searches_like_the_same_text(docsvc_rag_module, monkeypatch):
+    """The model sometimes sends ``"serial": 90001`` although the schema says string."""
+    result, wheres = _dispatch_recording_the_where(docsvc_rag_module, monkeypatch, {"query": "q", "serial": 90001})
+    assert "error" not in result
+    assert wheres == [{"serial": "90001"}]
+
+
+def test_a_numeric_serial_outside_the_scope_still_matches_nothing(docsvc_rag_module, monkeypatch):
+    identity = RequestIdentity(permitted_serials=["90001"])
+    result, wheres = _dispatch_recording_the_where(
+        docsvc_rag_module, monkeypatch, {"query": "q", "serial": 90002}, identity
+    )
+    assert "error" not in result
+    assert wheres == [{"serial": {"$in": ["__none__"]}}]
+
+
+def test_other_text_arguments_sent_as_numbers_are_accepted_too(docsvc_rag_module, monkeypatch):
+    result, wheres = _dispatch_recording_the_where(
+        docsvc_rag_module, monkeypatch, {"query": 90001, "customer": 1234, "n_results": 3}
+    )
+    assert "error" not in result
+    assert wheres == [{"customer": "1234"}]
+
+
 def test_resolve_serial_finds_alphanumeric_serials_stored_in_lowercase(docsvc_rag_module, monkeypatch):
     """Serials like "123B" and "M0012345" were invisible to the 5-digit-only detector, so no
     machine was bound and the prompt told the model to ask which machine it was."""
@@ -693,18 +973,16 @@ def test_resolve_serial_looks_up_a_bounded_number_of_candidates(docsvc_rag_modul
 
 
 @pytest.fixture()
-def counted_model_loads(monkeypatch):
-    """Replace ``SentenceTransformer`` with a slow fake that counts its loads."""
-    import sentence_transformers
+def counted_model_loads(docsvc_rag_module, monkeypatch):
+    """Replace ``get_embedder`` with a slow fake that counts its calls."""
+    loads: list[int] = []
 
-    loads: list[str] = []
+    def _get_embedder():
+        loads.append(1)
+        time.sleep(0.2)  # wide window for a second thread to race in
+        return _FakeModel()
 
-    class _CountingModel(_FakeModel):
-        def __init__(self, name):
-            loads.append(name)
-            time.sleep(0.2)  # wide window for a second thread to race in
-
-    monkeypatch.setattr(sentence_transformers, "SentenceTransformer", _CountingModel)
+    monkeypatch.setattr(docsvc_rag_module, "get_embedder", _get_embedder)
     return loads
 
 
@@ -720,6 +998,18 @@ def test_missing_collection_never_loads_the_model(docsvc_rag_module, counted_mod
     assert counted_model_loads == []
 
 
+def test_a_missing_model_is_reported_and_tried_again(docsvc_rag_module, monkeypatch, tmp_path):
+    from sme_chatbot import local_models
+
+    _seed_collection(docsvc_rag_module.CHROMA_DIR, _CHUNKS)
+    monkeypatch.setattr(local_models, "_embedder", None)
+    monkeypatch.setattr(docsvc_rag_module.config, "EMBEDDING_MODEL_DIR", str(tmp_path / "no_model"))
+    assert "Run sme-fetch-model" in docsvc_rag_module.search_documents("head unit")["error"]
+
+    monkeypatch.setattr(local_models, "_embedder", _FakeModel())
+    assert docsvc_rag_module.search_documents("head unit")["results"]
+
+
 def test_concurrent_first_calls_load_the_model_once(docsvc_rag_module, counted_model_loads):
     _seed_collection(docsvc_rag_module.CHROMA_DIR, _CHUNKS)
 
@@ -727,7 +1017,7 @@ def test_concurrent_first_calls_load_the_model_once(docsvc_rag_module, counted_m
         errors = list(pool.map(lambda _: docsvc_rag_module._ensure_loaded(), range(4)))
 
     assert errors == [None] * 4
-    assert counted_model_loads == [docsvc_rag_module.EMBEDDING_MODEL]
+    assert counted_model_loads == [1]
 
 
 def test_warm_up_loads_the_store_and_reads_its_files(docsvc_rag_module, counted_model_loads, monkeypatch):
@@ -738,7 +1028,7 @@ def test_warm_up_loads_the_store_and_reads_its_files(docsvc_rag_module, counted_
     docsvc_rag_module.warm_up(read_files=True)
 
     assert docsvc_rag_module._collection is not None
-    assert counted_model_loads == [docsvc_rag_module.EMBEDDING_MODEL]
+    assert counted_model_loads == [1]
     assert any(p.name == "chroma.sqlite3" for p in read)
 
 
@@ -780,3 +1070,176 @@ def test_concurrent_first_lexical_lookups_build_one_index(docsvc_rag_module, mon
     assert found == [None] * 4
     assert len(built) == 1
     assert caplog.text.count("not found; search_documents is dense-only") == 1
+
+
+# --- Optional reranker (RERANKER_MODEL) --------------------------------------
+
+
+class _FakeReranker:
+    """Scores a (query, text) pair by the text's position in ``best_first``."""
+
+    def __init__(self, best_first):
+        self.best_first = best_first
+        self.pairs: list = []
+
+    def predict(self, pairs, **_):
+        self.pairs.append(pairs)
+        return np.array([-self.best_first.index(text) for _, text in pairs], dtype=float)
+
+
+def _hits(*names):
+    return [(name, name, {}, None) for name in names]
+
+
+def _enable_reranker(module, monkeypatch, reranker):
+    monkeypatch.setattr(module.config, "RERANKER_MODEL", "some/reranker")
+    monkeypatch.setattr(module, "_reranker", reranker)
+
+
+def test_reranking_is_off_by_default(docsvc_rag_module, monkeypatch):
+    monkeypatch.setattr(docsvc_rag_module, "_open_reranker", lambda: pytest.fail("the reranker was loaded"))
+    hits = _hits("a", "b", "c")
+
+    assert docsvc_rag_module.config.RERANKER_MODEL == ""
+    assert docsvc_rag_module._rerank("q", hits) == hits
+
+
+def test_rerank_blends_both_orders(docsvc_rag_module, monkeypatch):
+    _enable_reranker(docsvc_rag_module, monkeypatch, _FakeReranker(["d", "b", "a", "c"]))
+
+    ranked = docsvc_rag_module._rerank("q", _hits("a", "b", "c", "d"))
+
+    # a: 1/61 + 1/63, b: 1/62 + 1/62, d: 1/64 + 1/61, c: 1/63 + 1/64. The retrievers alone
+    # give a, b, c, d and the reranker alone d, b, a, c.
+    assert [h[0] for h in ranked] == ["a", "b", "d", "c"]
+
+
+def test_rerank_ties_keep_the_retrievers_order(docsvc_rag_module, monkeypatch):
+    _enable_reranker(docsvc_rag_module, monkeypatch, _FakeReranker(["b", "a"]))
+    assert [h[0] for h in docsvc_rag_module._rerank("q", _hits("a", "b"))] == ["a", "b"]
+
+
+def test_a_failing_reranker_keeps_the_retrievers_order(docsvc_rag_module, monkeypatch, caplog):
+    class _Broken:
+        def predict(self, pairs, **_):
+            raise RuntimeError("out of memory")
+
+    _enable_reranker(docsvc_rag_module, monkeypatch, _Broken())
+    hits = _hits("a", "b")
+
+    assert docsvc_rag_module._rerank("q", hits) == hits
+    assert "Reranking failed" in caplog.text
+
+
+def test_a_reranker_that_cannot_load_is_tried_once(docsvc_rag_module, monkeypatch, caplog):
+    loads = []
+
+    def _missing(name):
+        loads.append(name)
+        raise OSError("no such model")
+
+    monkeypatch.setattr(docsvc_rag_module.Reranker, "load", _missing)
+    monkeypatch.setattr(docsvc_rag_module.config, "RERANKER_MODEL", "some/reranker")
+    hits = _hits("a", "b")
+
+    assert docsvc_rag_module._get_reranker(wait=True) is None
+    assert docsvc_rag_module._rerank("q", hits) == hits
+    assert loads == ["some/reranker"]
+    assert docsvc_rag_module.reranker_status() == "failed"
+    assert "could not be loaded" in caplog.text
+
+
+def test_the_configured_reranker_is_loaded(docsvc_rag_module, monkeypatch):
+    monkeypatch.setattr(docsvc_rag_module.Reranker, "load", lambda name: f"loaded {name}")
+    monkeypatch.setattr(docsvc_rag_module.config, "RERANKER_MODEL", "some/reranker")
+
+    assert docsvc_rag_module._get_reranker(wait=True) == "loaded some/reranker"
+    assert docsvc_rag_module.reranker_status() == "ready"
+
+
+def test_several_scores_per_pair_keep_the_retrievers_order(docsvc_rag_module, monkeypatch, caplog):
+    class _MultiLabel:
+        def predict(self, pairs, **_):
+            return np.zeros((len(pairs), 3))
+
+    _enable_reranker(docsvc_rag_module, monkeypatch, _MultiLabel())
+    hits = _hits("a", "b")
+
+    assert docsvc_rag_module._rerank("q", hits) == hits
+    assert "Reranking failed" in caplog.text
+
+
+def test_searches_do_not_wait_for_the_reranker_to_load(docsvc_rag_module, monkeypatch):
+    release = threading.Event()
+    opened = []
+
+    def _slow_open():
+        opened.append(1)
+        assert release.wait(10)
+        return _FakeReranker(["d", "b", "a", "c"])
+
+    monkeypatch.setattr(docsvc_rag_module.config, "RERANKER_MODEL", "some/reranker")
+    monkeypatch.setattr(docsvc_rag_module, "_open_reranker", _slow_open)
+    hits = _hits("a", "b", "c", "d")
+    assert docsvc_rag_module.reranker_status() == "not_loaded"
+    try:
+        # Would hang here, until the timeout above, if a search waited for the load.
+        assert docsvc_rag_module._rerank("q", hits) == hits
+        assert docsvc_rag_module._rerank("q", hits) == hits
+        assert docsvc_rag_module._reranker is None
+    finally:
+        release.set()
+
+    assert docsvc_rag_module._get_reranker(wait=True) is not None
+    assert opened == [1]
+    assert [h[0] for h in docsvc_rag_module._rerank("q", hits)] == ["a", "b", "d", "c"]
+
+
+def test_concurrent_first_reranks_load_one_model(docsvc_rag_module, monkeypatch):
+    loads = []
+
+    def _slow_open():
+        loads.append(1)
+        time.sleep(0.05)
+        return _FakeReranker(["a", "b"])
+
+    monkeypatch.setattr(docsvc_rag_module.config, "RERANKER_MODEL", "some/reranker")
+    monkeypatch.setattr(docsvc_rag_module, "_open_reranker", _slow_open)
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda _: docsvc_rag_module._get_reranker(wait=True), range(4)))
+
+    assert loads == [1]
+
+
+@pytest.mark.parametrize("hybrid", [True, False])
+def test_search_reranks_every_permitted_candidate_before_cutting(docsvc_rag_module, monkeypatch, hybrid):
+    """The reranker sees more than ``n_results`` hits, and only ones the identity permits."""
+    secret = ("s::v1::p1::c0", "PRODUZIONE NOMINALE riservata", _manual_meta("s", 1, filename="secret.pdf"))
+    chunks = _MANUAL_CHUNKS + [secret]
+    _seed_and_patch(docsvc_rag_module, monkeypatch, chunks=chunks)
+    if hybrid:
+        _build_lexical(docsvc_rag_module, chunks)
+    else:
+        monkeypatch.setattr(docsvc_rag_module.config, "RETRIEVAL_MODE", "dense")
+    reranker = _FakeReranker([text for _, text, _ in chunks])
+    _enable_reranker(docsvc_rag_module, monkeypatch, reranker)
+
+    res = docsvc_rag_module.search_documents(
+        "produzione nominale", n_results=1, identity=RequestIdentity(permitted_document_ids=["m"])
+    )
+
+    assert len(res["results"]) == 1
+    [pairs] = reranker.pairs
+    assert {query for query, _ in pairs} == {"produzione nominale"}
+    assert len(pairs) >= docsvc_rag_module._CANDIDATES
+    assert secret[1] not in {text for _, text in pairs}
+
+
+def test_warm_up_loads_the_reranker(docsvc_rag_module, counted_model_loads, monkeypatch):
+    _seed_collection(docsvc_rag_module.CHROMA_DIR, _CHUNKS)
+    monkeypatch.setattr(docsvc_rag_module.config, "RERANKER_MODEL", "some/reranker")
+    monkeypatch.setattr(docsvc_rag_module, "_open_reranker", lambda: _FakeReranker([]))
+
+    docsvc_rag_module.warm_up()
+
+    assert docsvc_rag_module._reranker
