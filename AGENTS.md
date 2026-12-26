@@ -28,6 +28,7 @@ src/sme_chatbot/
 ├── api/
 │   ├── main.py             ← FastAPI app: GET /health, GET /config, POST /chat/message (SSE)
 │   ├── auth.py             ← get_identity(): AUTH_MODE=dev|jwt → RequestIdentity
+│   ├── mcp_server.py       ← MCP endpoint at /mcp (MCP_ENABLED, off by default; ADR 0006)
 │   ├── schemas.py          ← request/response models
 │   └── streaming.py        ← ChatEvent → SSE frames
 ├── core/
@@ -66,6 +67,9 @@ Runtime — answering a chat message
                                                 the future .NET portal proxy will consume)
       → api/main.py  GET /health (open) · GET /config · POST /chat/message (SSE)
           → api/auth.py  AUTH_MODE=dev | jwt (Entra ID JWKS) → RequestIdentity
+  MCP clients (Claude Code, Claude Desktop, ...)   [only with MCP_ENABLED]
+      → api/mcp_server.py  POST /mcp (streamable HTTP, stateless) — same auth, same tools,
+                           no LLM: runs the exposed domains' dispatchers directly
           → core/chat.py: stream_chat()  ⇄  LLM endpoint (OpenAI-compatible, LLM_BASE_URL)
                                             [traced to Langfuse when LANGFUSE_ENABLED]
           → telemetry/ (OTEL_METRICS_ENABLED / OTEL_LOGS_ENABLED, off by default)
@@ -87,6 +91,7 @@ Runtime — answering a chat message
 | Path | Purpose |
 | ------ | --------- |
 | `src/sme_chatbot/api/main.py` | FastAPI app factory: `GET /health`, `GET /config`, `POST /chat/message` (SSE). Entry point `sme-chatbot-api` runs it on `:8000`. |
+| `src/sme_chatbot/api/mcp_server.py` | MCP endpoint (ADR 0006), mounted by `create_app` only with `MCP_ENABLED`, so with it off no `mcp` module loads. Low-level `mcp` SDK `Server`: advertises each exposed domain's `tool_definitions` as they are and runs them through the domain's dispatcher (documents bound per call to the caller's `RequestIdentity`). jwt mode plugs `auth.validate_token` into the SDK's bearer middleware and serves RFC 9728 metadata; dev mode trusts `X-User-Id`. `MCP_ENABLED_DOMAINS` narrows `ENABLED_DOMAINS`; `MCP_ALLOWED_HOSTS` extends the Host allowlist |
 | `src/sme_chatbot/api/auth.py` | `get_identity` dependency: `AUTH_MODE=dev` (optional `X-User-Id` header) or `jwt` (Entra ID bearer token, JWKS fetched lazily). Tools only ever see the resulting `RequestIdentity` |
 | `src/sme_chatbot/core/chat.py` | Framework-agnostic streaming chat loop (`stream_chat`), ported from the old `make_chat_fn`. **Do not change the loop logic without understanding tool call accumulation.** |
 | `src/sme_chatbot/core/llm_api.py` | `LLM_API` switch: `chat_completions` (default) or `responses`. Adapts the `/v1/responses` stream into chat-completions-shaped chunks so `stream_chat`'s loop is the same on both |

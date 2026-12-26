@@ -16,6 +16,7 @@ dependencies = [
     "gradio>=6.18.0",
     "httpx>=0.27",
     "langfuse>=4.14.0",
+    "mcp>=2.4",
     "msal>=1.37.0",
     "openai>=2.41.1",
     "openpyxl>=3.1",

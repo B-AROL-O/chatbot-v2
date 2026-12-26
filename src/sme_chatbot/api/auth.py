@@ -243,11 +243,34 @@ def get_identity(
                 detail="Missing Authorization: Bearer token",
             )
         token = authorization.split(" ", 1)[1].strip()
-        claims = _validate_jwt(token)
-        user_id = claims.get("oid") or claims.get("sub")
-        # Claim -> scope mapping stub (report §12.3 fills this in later):
-        # a validated token always yields an unrestricted identity for now.
-        return RequestIdentity(user_id=user_id, permitted_document_ids=None, scopes={})
+        return identity_from_claims(validate_token(token))
 
     # AUTH_MODE=dev (default): no auth required.
-    return RequestIdentity(user_id=x_user_id, permitted_document_ids=None, scopes={})
+    return dev_identity(x_user_id)
+
+
+def validate_token(token: str) -> dict:
+    """The claims of a valid Entra ID access token; raises ``HTTPException`` (401/403) otherwise.
+
+    Blocking: the first call, and a key rotation, fetch the JWKS. The MCP endpoint
+    (``api/mcp_server.py``) calls it from a worker thread.
+    """
+    return _validate_jwt(token)
+
+
+def identity_from_claims(claims: dict) -> RequestIdentity:
+    """The ``RequestIdentity`` of a validated token, for the chat endpoint and MCP alike."""
+    user_id = claims.get("oid") or claims.get("sub")
+    # Claim -> scope mapping stub (report §12.3 fills this in later):
+    # a validated token always yields an unrestricted identity for now.
+    return RequestIdentity(user_id=user_id, permitted_document_ids=None, scopes={})
+
+
+def dev_identity(user_id: str | None) -> RequestIdentity:
+    """``AUTH_MODE=dev``: the caller is who ``X-User-Id`` says, unrestricted."""
+    return RequestIdentity(user_id=user_id, permitted_document_ids=None, scopes={})
+
+
+def issuer_url() -> str:
+    """The v2.0 issuer of the configured tenant: the authorization server MCP clients sign in with."""
+    return _issuers()[0]

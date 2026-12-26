@@ -12,7 +12,7 @@ import logging
 import threading
 import time
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 
 from fastapi import Depends, FastAPI, HTTPException
@@ -89,9 +89,11 @@ def _get_recorder() -> NullRecorder:
 
 
 @asynccontextmanager
-async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Start the optional retrieval warm-up without blocking
-    startup: ``/health`` must answer while the stores load."""
+    startup: ``/health`` must answer while the stores load. Runs the MCP
+    session manager when ``MCP_ENABLED`` mounted it (a mounted app's own
+    lifespan is not run by its parent)."""
     if config.OTEL_LOGS_ENABLED:
         # uvicorn configured its own loggers after create_app, dropping the OTLP handler.
         from sme_chatbot.telemetry.setup import reattach_log_handler
@@ -111,7 +113,11 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
         threading.Thread(
             target=warm_up, args=(config.RETRIEVAL_WARMUP,), name="retrieval-warmup", daemon=True
         ).start()
-    yield
+    async with AsyncExitStack() as stack:
+        mcp_session_manager = getattr(app.state, "mcp_session_manager", None)
+        if mcp_session_manager is not None:
+            await stack.enter_async_context(mcp_session_manager.run())
+        yield
     if _telemetry_enabled():
         from sme_chatbot.telemetry.setup import shutdown_telemetry
 
@@ -130,6 +136,7 @@ def create_app() -> FastAPI:
     )
     # Same for ENABLED_DOMAINS: checked and applied here, not when core.domains is imported.
     apply_enabled_domains(config.ENABLED_DOMAINS)
+    config.check_mcp_settings(config.MCP_ENABLED, config.AUTH_MODE, config.MCP_RESOURCE_URL)
     if _telemetry_enabled():
         # Imported only here: with both flags off no OpenTelemetry SDK module is loaded.
         from sme_chatbot.telemetry.setup import setup_telemetry
@@ -193,6 +200,7 @@ def create_app() -> FastAPI:
             # Flags only: the OTLP endpoint and headers can carry credentials.
             "otel_metrics": config.OTEL_METRICS_ENABLED,
             "otel_logs": config.OTEL_LOGS_ENABLED,
+            "mcp": config.MCP_ENABLED,
         }
 
     @app.post("/chat/message", response_model=None)
@@ -258,7 +266,24 @@ def create_app() -> FastAPI:
 
         return _collect_response(run_chat(), domain.key, identity, req.message, setup_ms)
 
+    if config.MCP_ENABLED:
+        _mount_mcp(app)
     return app
+
+
+def _mount_mcp(app: FastAPI) -> None:
+    """Serve the MCP endpoint (ADR 0006): ``/mcp`` and, in jwt mode, its RFC 9728 metadata.
+
+    Imported only here, so with ``MCP_ENABLED`` off no ``mcp`` module is loaded. Mounted at
+    the root after every route: FastAPI's own routes match first, and the MCP app answers
+    the paths left (``/mcp``, ``/.well-known/oauth-protected-resource/...``) and 404s the rest.
+    """
+    from sme_chatbot.api.mcp_server import build_mcp_app
+
+    mcp_app, session_manager = build_mcp_app(DOMAINS)
+    app.state.mcp_session_manager = session_manager
+    app.mount("", mcp_app)
+    logger.info("MCP endpoint enabled at /mcp (AUTH_MODE=%s)", config.AUTH_MODE)
 
 
 def _apply_scope(identity: RequestIdentity, scope: ChatScope | None) -> RequestIdentity:
