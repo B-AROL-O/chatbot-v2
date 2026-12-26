@@ -3,7 +3,7 @@
 Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 [GitHub Releases page](https://github.com/B-AROL-O/chatbot-v2/releases).
 
-## 2.7.0 — 2026-12-25
+## 2.7.0 — 2026-12-26
 
 There is now one image per role instead of one for everything. The data stays as
 it is: nothing needs reindexing. The entries marked "Changed" can affect an
