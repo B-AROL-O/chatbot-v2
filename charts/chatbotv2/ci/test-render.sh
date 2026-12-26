@@ -73,6 +73,14 @@ expect_error "ingress to the api in dev mode (default)" 'routes to the api, but 
   -f "$MIN" --set ingress.enabled=true --set 'ingress.hosts[0].host=h' \
   --set 'ingress.hosts[0].paths[0].path=/' --set 'ingress.hosts[0].paths[0].backend=api'
 
+API="$CHART/ci/api-only-values.yaml"
+expect_error "MCP in jwt mode without MCP_RESOURCE_URL" "needs config.MCP_RESOURCE_URL" \
+  -f "$API" --set config.MCP_ENABLED=true --set config.MCP_ALLOWED_HOSTS=api.chatbot.example.com
+expect_error "MCP behind an ingress host missing from MCP_ALLOWED_HOSTS" \
+  "config.MCP_ALLOWED_HOSTS does not list it" \
+  -f "$API" --set config.MCP_ENABLED=true \
+  --set config.MCP_RESOURCE_URL=https://api.chatbot.example.com/mcp
+
 echo "== defaults (minimal values)"
 out="$(render -f "$MIN")"
 app_version="$(sed -n 's/^appVersion: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$CHART/Chart.yaml")"
@@ -130,6 +138,17 @@ echo "== existingSecret"
 out="$(render -f "$MIN" --set existingSecret=my-secrets)"
 expect_no_match "no Secret rendered" "^kind: Secret$" "$out"
 expect_match "backend reads the named Secret" "name: my-secrets" "$out"
+
+echo "== MCP endpoint behind the api ingress"
+mcp="$(helm template t "$CHART" -f "$API" --set config.MCP_ENABLED=true \
+  --set config.MCP_RESOURCE_URL=https://api.chatbot.example.com/mcp \
+  --set config.MCP_ALLOWED_HOSTS=api.chatbot.example.com --show-only templates/configmap.yaml)"
+expect_match "MCP settings reach the backend" 'MCP_ALLOWED_HOSTS: "api.chatbot.example.com"' "$mcp"
+port_wildcard="$(render -f "$API" --set config.MCP_ENABLED=true \
+  --set config.MCP_RESOURCE_URL=https://api.chatbot.example.com/mcp \
+  --set 'config.MCP_ALLOWED_HOSTS=other.example.com\, api.chatbot.example.com:*')"
+expect_match "a host:* entry in MCP_ALLOWED_HOSTS covers the ingress host" "^kind: Ingress$" "$port_wildcard"
+expect_match "MCP off: no MCP check on the ingress" "^kind: Ingress$" "$(render -f "$API")"
 
 echo "== persistence disabled"
 out="$(render -f "$MIN" --set persistence.enabled=false)"

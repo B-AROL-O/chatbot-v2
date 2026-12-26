@@ -35,6 +35,12 @@ config: {}
 #  LOG_LEVEL: INFO
 #  OTEL_METRICS_ENABLED: "true"
 #  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.monitoring:4318
+#  # MCP endpoint at /mcp (docs/procedures/mcp-server.md). With an ingress to the
+#  # api, list its host in MCP_ALLOWED_HOSTS, else /mcp answers 421.
+#  MCP_ENABLED: "true"
+#  MCP_RESOURCE_URL: https://chatbot.example.com/mcp
+#  MCP_OAUTH_SCOPES: api://my-app/access_as_user
+#  MCP_ALLOWED_HOSTS: chatbot.example.com
 
 # Secret settings (LLM_API_TOKEN, DOCSVC_READ_CLIENT_SECRET,
 # LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, HF_TOKEN, and the OTLP exporter's
@@ -176,6 +182,14 @@ ingress:
         - path: /
           pathType: Prefix
           backend: gradio
+        # With config.MCP_ENABLED, route the MCP endpoint and, in jwt mode, its
+        # OAuth metadata to the api (both need AUTH_MODE=jwt here):
+        # - path: /mcp
+        #   pathType: Exact
+        #   backend: api
+        # - path: /.well-known/oauth-protected-resource
+        #   pathType: Prefix
+        #   backend: api
   tls: []
   #  - secretName: chatbot-tls
   #    hosts:
