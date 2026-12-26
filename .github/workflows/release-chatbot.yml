@@ -79,17 +79,16 @@ jobs:
 
       - name: Warn if version is not incremented
         run: |
-          # sort -V does not fully understand semver pre-release ordering
-          # (e.g. 1.2.3-alpha vs 1.2.3), so this check is best-effort for
-          # pre-release tags — it will not false-positive on stable-vs-stable.
-          PREV=$(git tag -l 'chatbotv2/v*' --sort=-v:refname \
+          # A pre-release comes before its release: 1.2.3-rc.1 < 1.2.3. git does
+          # that with versionsort.suffix, sort -V with "~" in place of the "-".
+          PREV=$(git -c versionsort.suffix=- tag -l 'chatbotv2/v*' --sort=-v:refname \
                  | grep -vx "${GITHUB_REF_NAME}" | head -n1)
           if [ -z "$PREV" ]; then
             echo "No previous release tag — skipping monotonic check."; exit 0
           fi
           PREV_V="${PREV#"${TAG_PREFIX}"}"; NEW_V="${{ steps.ver.outputs.version }}"
-          HIGHEST=$(printf '%s\n%s\n' "$PREV_V" "$NEW_V" | sort -V | tail -n1)
-          if [ "$HIGHEST" = "$PREV_V" ] && [ "$PREV_V" != "$NEW_V" ]; then
+          HIGHEST=$(printf '%s\n%s\n' "${PREV_V/-/\~}" "${NEW_V/-/\~}" | sort -V | tail -n1)
+          if [ "$HIGHEST" = "${PREV_V/-/\~}" ] && [ "$PREV_V" != "$NEW_V" ]; then
             echo "::warning::New version $NEW_V is not greater than latest released $PREV_V."
           fi
 
