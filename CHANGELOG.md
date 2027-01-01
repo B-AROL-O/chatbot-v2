@@ -3,6 +3,16 @@
 Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 [GitHub Releases page](https://github.com/B-AROL-O/chatbot-v2/releases).
 
+## Unreleased
+
+- Evals: a golden set's optional `Document ID` column names the gold document
+  by `document_id`, so a different document with the same name is neither a
+  retrieval hit nor a cited gold document. Without it, `Documento` is now
+  compared with its folders, so an S3 object `manual/91123/Manuale.pdf` and a
+  DocumentService file `Manuale.pdf` no longer match.
+  `sme-chatbot-eval-retrieval` lists the items whose `Documento` names several
+  documents under their matricola (#68)
+
 ## 2.8.0 — 2027-01-01
 
 The first release of 2027: SME Chatbot now serves MCP clients, so assistants and

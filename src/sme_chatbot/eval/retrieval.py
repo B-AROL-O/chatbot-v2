@@ -9,11 +9,14 @@ is set). One run takes seconds (minutes with a reranker on a CPU), against the
 35 minutes of a full ``sme-chatbot-eval`` run, so it is the oracle for any
 retrieval change (fusion, chunking, embedding model, reranker).
 
-A hit is a result from the gold document (``Documento`` column, compared as
-``scoring._document_key``) whose PDF page is within ``--page-tolerance`` of
+A hit is a result from the gold document (the ``Document ID`` column when set,
+else ``Documento`` compared as ``scoring._document_key``) whose PDF page is within ``--page-tolerance`` of
 ``Pag. stampata + --page-offset`` — the runner's own page mapping. Items with
 no gold page (refusals, scoping) are skipped. Each query runs as production
 does after plan WP2a: scoped to the item's matricola, no language filter.
+
+Items without a ``Document ID`` whose ``Documento`` names more than one document
+under their matricola are listed on stderr: their hits may come from the wrong one.
 
 This measures *retrieval of the literal question*. The LLM rewrites queries
 and can take several rounds, so a miss here is not a guaranteed wrong
@@ -31,7 +34,7 @@ from pathlib import Path
 
 from sme_chatbot import config
 from sme_chatbot.eval.dataset import DatasetError, EvalItem, discover_datasets, load_dataset, parse_only
-from sme_chatbot.eval.scoring import _document_key
+from sme_chatbot.eval.scoring import _document_key, is_gold_document
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +52,7 @@ class ItemRank:
 
 def _hit(item: EvalItem, result: tuple[str, str, dict, float | None], *, offset: int, tolerance: int) -> bool:
     meta = result[2] or {}
-    if _document_key(str(meta.get("filename") or "")) != _document_key(item.gold_document):
+    if not is_gold_document(item, meta.get("document_id"), str(meta.get("filename") or "")):
         return False
     page = meta.get("page")
     return isinstance(page, int) and any(abs(page - (p + offset)) <= tolerance for p in item.gold_pages)
@@ -81,6 +84,34 @@ def rank_item(item: EvalItem, depth: int, *, offset: int, tolerance: int) -> Ite
             (i + 1 for i, r in enumerate(results) if _hit(item, r, offset=offset, tolerance=tolerance)), None
         )
     return out
+
+
+def ambiguous_documents(items: list[EvalItem], collection) -> dict[str, list[str]]:
+    """Items whose ``Documento`` names several documents under their matricola: id -> document ids.
+
+    Only items without a ``Document ID``: with one, the name is not used. Reads
+    the chunks' metadata once per matricola (``collection`` is the Chroma one).
+    """
+    from sme_chatbot.core.events import RequestIdentity
+    from sme_chatbot.tools.access_filter import build_where
+
+    by_serial: dict[str | None, dict[str, set[str]]] = {}
+    found: dict[str, list[str]] = {}
+    for item in items:
+        if item.gold_document_id or not item.gold_document:
+            continue
+        if item.serial not in by_serial:
+            where = build_where(RequestIdentity(), serial=item.serial)
+            got = collection.get(where=where, include=["metadatas"]) if where else collection.get(include=["metadatas"])
+            names: dict[str, set[str]] = {}
+            for meta in got["metadatas"]:
+                meta = meta or {}
+                names.setdefault(_document_key(str(meta.get("filename") or "")), set()).add(str(meta.get("document_id") or ""))
+            by_serial[item.serial] = names
+        ids = by_serial[item.serial].get(_document_key(item.gold_document), set())
+        if len(ids) > 1:
+            found[item.id] = sorted(ids)
+    return found
 
 
 def recall_at(ranks: list[ItemRank], strategy: str, k: int) -> float:
@@ -139,6 +170,13 @@ def main(argv: list[str] | None = None) -> int:
             items = load_dataset(path).items
             if args.only:
                 items = tuple(parse_only(args.only, items))
+            scored = [item for item in items if item.gold_pages]
+            for item_id, ids in ambiguous_documents(scored, docsvc_rag._collection).items():
+                print(
+                    f"warning: {path.name} {item_id}: Documento names {len(ids)} documents "
+                    f"({', '.join(ids)}); give it a Document ID.",
+                    file=sys.stderr,
+                )
             ranks += [
                 rank_item(item, args.depth, offset=args.page_offset, tolerance=args.page_tolerance)
                 for item in items
