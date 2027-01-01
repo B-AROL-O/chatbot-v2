@@ -596,8 +596,36 @@ def _and(*clauses: dict | None) -> dict | None:
     return {"$and": present}
 
 
+def _join_by_offsets(parts: list[tuple[int, int, str]]) -> str | None:
+    """Rebuild one page from its chunks' ``(char_start, char_end, text)`` (#8).
+
+    Any chunker's output rejoins exactly, overlapping or not, of any size: each chunk
+    adds only the text past what the earlier ones cover. A gap (a chunk missing) is
+    joined with a newline, as the old join does. ``None`` when a chunk's offsets do not
+    match its text, so the caller can fall back rather than print a garbled page.
+    """
+    text = ""
+    covered = None
+    for start, end, chunk in sorted(parts, key=lambda p: (p[0], p[1])):
+        if end - start != len(chunk) or start < 0:
+            return None
+        if covered is None:
+            text, covered = chunk, end
+        elif start > covered:
+            text += "\n" + chunk
+            covered = end
+        elif end > covered:
+            text += chunk[covered - start :]
+            covered = end
+    return text
+
+
 def _join_chunks(chunks: list[str]) -> str:
-    """Rejoin one page's chunks, dropping the ingestion overlap if present."""
+    """Rejoin one page's chunks, dropping the fixed chunker's overlap if present.
+
+    The fallback for chunks stored before their offsets were (#8); ``_join_by_offsets``
+    needs nothing from the chunker.
+    """
     text = ""
     for chunk in chunks:
         if text and chunk[:CHUNK_OVERLAP] == text[-CHUNK_OVERLAP:]:
@@ -622,10 +650,16 @@ def _group_pages(got: dict) -> dict[int, tuple[dict, str]]:
     for i, text in enumerate(got.get("documents") or []):
         meta = got["metadatas"][i] or {}
         by_page.setdefault(int(meta.get("page", 0)), []).append((int(meta.get("chunk", 0)), text, meta))
-    return {
-        page: (parts[0][2], _join_chunks([t for _, t, _ in sorted(parts, key=lambda p: p[0])]))
-        for page, parts in by_page.items()
-    }
+    return {page: (parts[0][2], _join_page(parts)) for page, parts in by_page.items()}
+
+
+def _join_page(parts: list[tuple[int, str, dict]]) -> str:
+    """One page's text: by stored offsets when every chunk has them, else the old join."""
+    if all(isinstance(m.get("char_start"), int) and isinstance(m.get("char_end"), int) for _, _, m in parts):
+        joined = _join_by_offsets([(m["char_start"], m["char_end"], t) for _, t, m in parts])
+        if joined is not None:
+            return joined
+    return _join_chunks([t for _, t, _ in sorted(parts, key=lambda p: p[0])])
 
 
 def _printed_to_pdf(document_id: str, where: dict | None) -> tuple[dict[int, int], int | None]:

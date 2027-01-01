@@ -199,6 +199,9 @@ def test_chunk_ids_and_metadata_exact_schema(fake_client, collection):
     assert isinstance(meta["page"], int)
     assert meta["chunk"] == 0
     assert isinstance(meta["chunk"], int)
+    # Offsets within the page (#8): read_pages rebuilds the page from them.
+    assert meta["char_start"] == 0
+    assert meta["char_end"] == len(got["documents"][0])
 
     # Flattened scalar business-key metadata (§4.3): every scalar copied as
     # str(value); non-scalars (nested dict/list) and None must NOT appear.

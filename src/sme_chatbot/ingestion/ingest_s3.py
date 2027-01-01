@@ -331,10 +331,10 @@ def process_object(obj: S3Object, *, source: S3Source, collection, options: RunO
     documents: list[str] = []
     metadatas: list[dict[str, Any]] = []
     for page_num, text in pages:
-        for chunk_idx, chunk in enumerate(ingest_docsvc.chunk_text(text)):
+        for chunk_idx, (chunk, offsets) in enumerate(ingest_docsvc.page_chunks(text)):
             ids.append(_chunk_id(document_id, head.version, page_num, chunk_idx))
             documents.append(chunk)
-            metadatas.append({**base, "page": page_num, "chunk": chunk_idx})
+            metadatas.append({**base, "page": page_num, "chunk": chunk_idx, **offsets})
 
     if not ids:
         logger.warning("No extractable text for %s; skipping", rel_key)

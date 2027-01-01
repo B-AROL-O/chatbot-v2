@@ -119,7 +119,8 @@ Some cases are refused, before anything is written:
 
 - **With `--limit`, `--category`, `--source` or `--tag`:** exit 2, because a
   partial listing would make live documents look deleted. The same goes for
-  `--backfill-tags` and `--build-lexical-index`, which are not normal runs.
+  `--backfill-tags`, `--backfill-offsets` and `--build-lexical-index`, which
+  are not normal runs.
 - **After a failed listing:** exit 1.
 - **When the listing has none of the indexed documents:** exit 2, in case it is
   empty by mistake or `DOCSVC_BASE_URL` points at another DocumentService. If
@@ -204,3 +205,28 @@ uv run sme-ingest-docsvc --build-lexical-index
 - **Access control is unaffected.** The index is a recall aid only: every
   keyword hit is re-fetched from Chroma under the caller's `where` filter
   before it is returned.
+
+## `--backfill-offsets` mode
+
+Every chunk now records where it sits in its page (`char_start`, `char_end`),
+and `read_pages` rebuilds a page from those offsets instead of from the
+chunker's fixed overlap. Chunks ingested before that have no offsets;
+`read_pages` still joins them the old way, so nothing needs reindexing and
+their pages read exactly as before.
+
+To store the offsets on those chunks anyway (DocumentService and S3 chunks
+alike, since they share the collection):
+
+```bash
+uv run sme-ingest-docsvc --backfill-offsets --dry-run   # count what would be patched
+uv run sme-ingest-docsvc --backfill-offsets
+```
+
+- **No DocumentService access, no re-embedding.** It reads the chunks'
+  texts and metadata and writes the two keys; it needs no credentials.
+- **Only pages it can be sure of.** It computes the offsets from each chunk's
+  index and length, so it patches a page only when its chunks are exactly the
+  fixed chunker's output. Any other page is logged, left without offsets, and
+  keeps the old join.
+- **Safe to re-run.** Chunks that already have offsets are counted and
+  skipped.
