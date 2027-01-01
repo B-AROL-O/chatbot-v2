@@ -64,6 +64,20 @@ documentsDomain:
   # DOCUMENTS_DOMAIN_KEY / DOCUMENTS_DOMAIN_TITLE in `config`.
   systemPrompt: ""
 
+# Which documents each Entra app role may read, in jwt mode (ADR-0009). When set, it
+# is mounted as a file and ACCESS_MAP_FILE points at it. A token with no role listed
+# here reads nothing. Empty: every valid token reads the whole library, and the
+# backend warns at startup. Format: docs/procedures/api-reference.md.
+accessMap: {}
+#  roles:
+#    Chatbot.Staff:
+#      unrestricted: true
+#    Chatbot.Acme:
+#      customers: [acme]
+#    Chatbot.Service.90001:
+#      serials: ["90001"]
+#      categories: [manual]
+
 # --- Data --------------------------------------------------------------------
 
 # /app/data: the SQLite database and the Chroma stores, read by the backend

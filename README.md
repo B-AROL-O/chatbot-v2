@@ -35,7 +35,7 @@ flowchart TD
 
     subgraph Backend["src/sme_chatbot — FastAPI backend (:8000), image chatbotv2"]
         API["api/main.py<br/>GET /health · GET /config<br/>POST /chat/message (SSE)"]
-        Auth["api/auth.py<br/>AUTH_MODE = dev | jwt (fails closed)<br/>JWT_REQUIRED_ROLE<br/>→ RequestIdentity"]
+        Auth["api/auth.py<br/>AUTH_MODE = dev | jwt (fails closed)<br/>JWT_REQUIRED_ROLE<br/>app roles → grants (ACCESS_MAP_FILE)<br/>→ RequestIdentity"]
         Scope["scope.machines → permitted serials<br/>(REQUIRE_SCOPE)"]
         Domains["core/domains.py<br/>ENABLED_DOMAINS<br/>DOCUMENTS_DOMAIN_* (key, title, prompt)"]
         Mcp["api/mcp_server.py<br/>POST /mcp (streamable HTTP)<br/>(MCP_ENABLED)"]
@@ -44,7 +44,7 @@ flowchart TD
         CdoRag["tools/cdo_rag.py<br/>search_docs"]
         ManualsRag["tools/manuals_rag.py<br/>search_manuals"]
         DocsvcRag["tools/docsvc_rag.py<br/>search_documents<br/>(dense + BM25, RRF-fused)<br/>read_pages (by document_id)"]
-        Filter["tools/access_filter.py<br/>identity + scope + matricola<br/>→ Chroma where"]
+        Filter["tools/access_filter.py<br/>grants + scope + matricola<br/>→ Chroma where"]
         Lexical["tools/lexical_index.py<br/>BM25 candidates<br/>(RETRIEVAL_MODE=hybrid)"]
         Telemetry["telemetry/<br/>metrics recorder + log handler<br/>(OTEL_*_ENABLED)"]
     end
@@ -107,6 +107,10 @@ flowchart TD
   with the same auth and access filter and no LLM of ours in the loop: their
   own model reasons over the results. Off by default; see
   [ADR 0008](docs/adr/0008-mcp-server-inside-the-backend-raw-tools-only.md).
+- In `jwt` mode, `ACCESS_MAP_FILE` maps the token's Entra app roles to the
+  documents each may read, for chat and MCP alike; a token with no mapped role
+  reads nothing. See
+  [ADR 0009](docs/adr/0009-document-access-from-entra-app-roles-and-a-mapping-file.md).
 - The request's `domain` picks the system prompt and toolset
   (`core/domains.py`); the LLM decides which of those tools to call, and the
   loop executes them and feeds the results back until the LLM answers.

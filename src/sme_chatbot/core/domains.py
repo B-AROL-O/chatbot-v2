@@ -165,6 +165,22 @@ DOCUMENTS_SYSTEM_PROMPT = (
 )
 
 
+def honours_identity(domain_key: str, identity: RequestIdentity) -> bool:
+    """Whether a caller may use a domain given their app roles (ADR-0009).
+
+    Only the documents domain filters by the identity. The others read no access
+    keys, so a caller whose roles restrict them is refused there rather than
+    shown everything.
+    """
+    return not identity.restricted or domain_key == config.DOCUMENTS_DOMAIN_KEY
+
+
+RESTRICTED_DOMAIN_MESSAGE = (
+    "Your app roles limit which documents you may read, and the {domain!r} domain is not "
+    "filtered by them. Use the documents domain, or ask for an unrestricted role."
+)
+
+
 def documents_domain_for(
     identity: RequestIdentity,
     message: str,

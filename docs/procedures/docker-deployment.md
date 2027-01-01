@@ -242,6 +242,7 @@ password. Add a line there if the frontend needs another. Key ones (full referen
 | `LLM_API` | `chat_completions` (default; `/v1/chat/completions`, needed for Ollama) or `responses` (`/v1/responses`, Azure OpenAI only). Set `responses` if Azure rejects tool calls with "Function tools with reasoning_effort are not supported ... in /v1/chat/completions". `LLM_SEED` is not sent on `responses` |
 | `AUTH_MODE` | `dev` (default, no token, a warning at startup) or `jwt` (Entra ID bearer) — backend auth. Any other value stops the API at startup. With `jwt`, `JWT_AUDIENCE` (one or more comma-separated values) and `JWT_TENANT_ID` (the tenant's GUID) must be set, or the API does not start |
 | `JWT_REQUIRED_ROLE` | jwt mode only. An app role the token's `roles` claim must contain; a valid token without it gets `403`. Empty (default) checks no role and logs a warning at startup: any app or user of the tenant that obtains a token for `JWT_AUDIENCE` is accepted. Set it to the role granted to the API's one client. A placeholder (`changeme`) stops the API at startup |
+| `ACCESS_MAP_FILE` | jwt mode only. YAML file mapping the token's app roles to the documents each may read; a token with no mapped role reads nothing, and a bad file stops the API. Put it under `data/` and give its path in the container, e.g. `/app/data/access-map.yaml`. Empty: every valid token reads the whole library, with a warning at startup. Format: [`api-reference.md`](api-reference.md#document-access-by-app-role) |
 | `REQUIRE_SCOPE` | `false` (default) or `true`. When `true`, a `POST /chat/message` without a `scope` sees no documents in the documents domain, instead of the whole library. Turn it on where a trusted client always sends the user's machines; leave it off for the Gradio frontend and the eval runner, which send no scope. `true` also stops serving the sample domains, which ignore the scope, unless `ENABLED_DOMAINS` names them. See `docs/procedures/api-reference.md` |
 | `ENABLED_DOMAINS` | Comma-separated domain keys to serve. Empty (default) serves all of them, the sample domains included, or only the documents domain when `REQUIRE_SCOPE=true`. A left-out domain is missing from `GET /health` and gets `422` on `POST /chat/message`; its store is not warmed. A key that names no domain stops the API at startup. **Set it wherever real users are**, to the documents domain's key alone: the `DOCUMENTS_DOMAIN_KEY` value, `documents` by default. The sample domains expose order data. `chatbot-gradio` reads it too, from the same `.env`, so its fallback list (used when `/health` can't be reached at startup) offers only served domains |
 | `CHATBOT_API_URL` | Set automatically for `chatbot-gradio` in `docker-compose.yml` |
@@ -260,8 +261,9 @@ password. Add a line there if the frontend needs another. Key ones (full referen
 Set `MCP_ENABLED=true` in `.env` and restart `chatbot-api`: MCP clients then
 connect to `http://localhost:8000/mcp` (the published port). From another host,
 add that host name to `MCP_ALLOWED_HOSTS`, or requests get `421`, and use
-`AUTH_MODE=jwt`: dev mode lets anyone who reaches the port read the whole
-library. See [`mcp-server.md`](mcp-server.md).
+`AUTH_MODE=jwt` with `ACCESS_MAP_FILE`: dev mode lets anyone who reaches the
+port read the whole library, and jwt without an access map every valid token.
+See [`mcp-server.md`](mcp-server.md).
 
 ### Reranking search results (`RERANKER_MODEL`)
 

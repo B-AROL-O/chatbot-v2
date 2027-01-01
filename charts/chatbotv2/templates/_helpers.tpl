@@ -106,6 +106,11 @@ DOCSVC_READ_CLIENT_SECRET S3_ACCESS_KEY_ID S3_SECRET_ACCESS_KEY
 /etc/chatbotv2/prompt/documents.txt
 {{- end }}
 
+{{/* Where the app role -> document access map is mounted (ADR-0009). */}}
+{{- define "chatbotv2.accessMapPath" -}}
+/etc/chatbotv2/access-map/access-map.yaml
+{{- end }}
+
 {{/*
 Checks that fail the render with a message naming the value to fix.
 Included once, from the ConfigMap template.
@@ -170,6 +175,14 @@ Included once, from the ConfigMap template.
 {{- end }}
 {{- if and .Values.documentsDomain.systemPrompt (hasKey .Values.config "DOCUMENTS_SYSTEM_PROMPT_FILE") }}
 {{- fail "set either documentsDomain.systemPrompt or config.DOCUMENTS_SYSTEM_PROMPT_FILE, not both" }}
+{{- end }}
+{{- if and .Values.accessMap (hasKey .Values.config "ACCESS_MAP_FILE") }}
+{{- fail "set either accessMap or config.ACCESS_MAP_FILE, not both" }}
+{{- end }}
+{{- if .Values.accessMap }}
+{{- if not (kindIs "map" .Values.accessMap.roles) }}
+{{- fail "accessMap needs roles: a map from each Entra app role to what it grants (unrestricted: true, or customers, serials, categories)" }}
+{{- end }}
 {{- end }}
 {{- $authMode := .Values.config.AUTH_MODE | default "dev" | toString }}
 {{- if and .Values.gradio.enabled (eq $authMode "jwt") }}
@@ -246,6 +259,11 @@ Included once, from the ConfigMap template.
   configMap:
     name: {{ include "chatbotv2.fullname" . }}-prompt
 {{- end }}
+{{- if .Values.accessMap }}
+- name: access-map
+  configMap:
+    name: {{ include "chatbotv2.fullname" . }}-access-map
+{{- end }}
 {{- end }}
 
 {{- define "chatbotv2.backendVolumeMounts" -}}
@@ -256,6 +274,11 @@ Included once, from the ConfigMap template.
 {{- if .Values.documentsDomain.systemPrompt }}
 - name: prompt
   mountPath: {{ include "chatbotv2.promptPath" . | dir }}
+  readOnly: true
+{{- end }}
+{{- if .Values.accessMap }}
+- name: access-map
+  mountPath: {{ include "chatbotv2.accessMapPath" . | dir }}
   readOnly: true
 {{- end }}
 {{- end }}

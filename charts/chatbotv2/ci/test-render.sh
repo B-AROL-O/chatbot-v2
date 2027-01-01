@@ -88,6 +88,9 @@ expect_error "release 2.6.0, which has no ingestion image" "chatbotv2-ingest:2.6
   -f "$MIN" --set gradio.enabled=false --set ingestion.enabled=true --set image.tag=2.6.0
 expect_error "prompt twice" "documentsDomain.systemPrompt or config.DOCUMENTS_SYSTEM_PROMPT_FILE" \
   -f "$MIN" --set documentsDomain.systemPrompt=p --set config.DOCUMENTS_SYSTEM_PROMPT_FILE=/p
+expect_error "access map twice" "accessMap or config.ACCESS_MAP_FILE" \
+  -f "$MIN" --set accessMap.roles.R.unrestricted=true --set config.ACCESS_MAP_FILE=/a
+expect_error "access map without roles" "accessMap needs roles" -f "$MIN" --set accessMap.other=1
 expect_error "2 replicas on ReadWriteOnce" "needs persistence.accessModes to include ReadWriteMany" \
   -f "$MIN" --set api.replicaCount=2
 expect_error "2 replicas without persistence" "needs persistence.enabled" \
@@ -227,6 +230,24 @@ port_wildcard="$(render -f "$API" --set config.MCP_ENABLED=true \
   --set 'config.MCP_ALLOWED_HOSTS=other.example.com\, api.chatbot.example.com:*')"
 expect_match "a host:* entry in MCP_ALLOWED_HOSTS covers the ingress host" "^kind: Ingress$" "$port_wildcard"
 expect_match "MCP off: no MCP check on the ingress" "^kind: Ingress$" "$(render -f "$API")"
+
+echo "== access map"
+access="$(helm template t "$CHART" -f "$API" --set accessMap.roles.Chatbot\\.Staff.unrestricted=true \
+  --set 'accessMap.roles.Chatbot\.Acme.customers={acme}' --show-only templates/configmap.yaml)"
+expect_match "backend points at the mounted access map" \
+  'ACCESS_MAP_FILE: "/etc/chatbotv2/access-map/access-map.yaml"' "$access"
+expect_match "access map holds the roles" 'Chatbot.Acme:' "$access"
+expect_match "access map keeps each grant" '- acme' "$access"
+api_access="$(helm template t "$CHART" -f "$API" --set accessMap.roles.R.unrestricted=true \
+  --show-only templates/api-deployment.yaml)"
+expect_match "access map mounted read-only in the backend" \
+  'mountPath: /etc/chatbotv2/access-map' "$api_access"
+expect_no_match "no access map, no mount" "access-map" \
+  "$(helm template t "$CHART" -f "$API" --show-only templates/api-deployment.yaml)"
+jwt_notes="$(helm install t "$CHART" --dry-run=client -f "$API" 2>&1)"
+expect_match "notes warn about jwt without an access map" "without an access map" "$jwt_notes"
+expect_no_match "no warning with an access map" "without an access map" \
+  "$(helm install t "$CHART" --dry-run=client -f "$API" --set accessMap.roles.R.unrestricted=true 2>&1)"
 
 echo "== gradio login"
 health="$(helm template t "$CHART" -f "$MIN" --show-only templates/gradio-deployment.yaml)"

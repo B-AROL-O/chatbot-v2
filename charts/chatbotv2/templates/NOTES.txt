@@ -63,3 +63,9 @@ Ingest documents (scale the backend to 0 first, see the deployment guide):
   kubectl -n {{ .Release.Namespace }} logs -f "job/$JOB"
   kubectl -n {{ .Release.Namespace }} scale deploy/{{ include "chatbotv2.fullname" . }}-api --replicas={{ .Values.api.replicaCount }}
 {{- end }}
+{{- if and (eq (.Values.config.AUTH_MODE | default "dev" | toString) "jwt") (not .Values.accessMap) (not (hasKey .Values.config "ACCESS_MAP_FILE")) }}
+
+WARNING: AUTH_MODE is jwt without an access map: every valid token can read the
+whole document library. Map Entra app roles to documents with accessMap (see
+docs/procedures/api-reference.md, "Document access by app role").
+{{- end }}

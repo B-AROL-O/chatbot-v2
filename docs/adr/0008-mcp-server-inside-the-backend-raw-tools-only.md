@@ -56,8 +56,10 @@ protocol's reference SDK).
 - Harder: `/mcp` must be routed to the backend by the ingress and its public
   URL configured (`MCP_RESOURCE_URL`) for the jwt metadata; the backend's Host
   header allowlist (`MCP_ALLOWED_HOSTS`) must name that host.
-- Known risk: a validated token still maps to an **unrestricted** identity
-  (the claim mapping in `api/auth.py` is a stub), and dev mode needs no token
-  at all. Enabling MCP therefore gives every authenticated caller, or in dev
-  every caller that reaches the port, the whole library. That is why
-  `MCP_ENABLED` defaults off.
+- Known risk, at the time: a validated token mapped to an **unrestricted**
+  identity, and dev mode needs no token at all, so enabling MCP gave every
+  authenticated caller, or in dev every caller that reaches the port, the whole
+  library. That is why `MCP_ENABLED` defaults off. Since
+  [ADR-0009](0009-document-access-from-entra-app-roles-and-a-mapping-file.md),
+  `ACCESS_MAP_FILE` limits each jwt caller to what their app roles grant; the
+  default stays off, and dev mode is unchanged.

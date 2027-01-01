@@ -59,6 +59,8 @@ backend = [
     "opentelemetry-sdk>=1.46",
     # Checks the Entra ID tokens in api/auth.py.
     "pyjwt[crypto]>=2.15",
+    # Reads ACCESS_MAP_FILE (api/access_map.py, ADR-0009).
+    "pyyaml>=6.0",
     "sse-starlette>=2.1",
     "uvicorn>=0.30",
 ]

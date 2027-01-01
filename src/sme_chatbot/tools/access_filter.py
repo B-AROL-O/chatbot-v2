@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     # -initialized chain and raise ImportError. `RequestIdentity` is only
     # used for type hints, so this is safe under `from __future__ import
     # annotations` — no runtime import needed.
-    from sme_chatbot.core.events import RequestIdentity
+    from sme_chatbot.core.events import AccessGrant, RequestIdentity
 
 # Sentinel document_id that can never match a real chunk. Used to render an
 # "access to nothing" restriction (an empty ``permitted_document_ids`` list,
@@ -56,6 +56,11 @@ def build_where(
       empty — means "access to nothing": rendered as
       ``{"document_id": {"$in": ["__none__"]}}``, a filter that matches no
       real chunk (real ``document_id`` values are DocumentService UUIDs).
+    - ``identity.grants`` (``None`` = unrestricted; ADR-0009), what the
+      caller's app roles allow: each grant is an ``$and`` of ``{key: {"$in":
+      values}}`` clauses, the grants an ``$or`` (bare when there is one).
+      ``[]`` means access to nothing, rendered like an empty permitted set.
+      Every other clause is ANDed with it, so it can only be narrowed.
     - ``identity.permitted_serials`` (``None`` = no machine restriction)
       becomes ``{"serial": {"$in": [...]}}``, each value lowercased and
       otherwise left exactly as sent: no trimming, no prefix or leading-zero
@@ -100,6 +105,9 @@ def build_where(
     elif document_ids is not None:
         clauses.append({"document_id": {"$in": list(document_ids) or [_NO_MATCH_SENTINEL]}})
 
+    if identity.grants is not None:
+        clauses.append(_grants_clause(identity.grants))
+
     for key, value in identity.scopes.items():
         if key in _LOWERCASE_VALUE_KEYS:
             value = value.lower()
@@ -134,3 +142,16 @@ def build_where(
     if len(clauses) == 1:
         return clauses[0]
     return {"$and": clauses}
+
+
+def _grants_clause(grants: list[AccessGrant]) -> dict:
+    """The ``where`` clause of ``identity.grants``: OR across grants, AND within one."""
+    alternatives = []
+    for grant in grants:
+        parts = [{key: {"$in": sorted({v.lower() for v in values})}} for key, values in sorted(grant.values.items())]
+        if not parts:
+            continue  # access_map refuses an empty grant; never read one as "everything"
+        alternatives.append(parts[0] if len(parts) == 1 else {"$and": parts})
+    if not alternatives:
+        return {"document_id": {"$in": [_NO_MATCH_SENTINEL]}}
+    return alternatives[0] if len(alternatives) == 1 else {"$or": alternatives}

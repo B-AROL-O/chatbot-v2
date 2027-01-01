@@ -20,12 +20,19 @@ from openai import OpenAI
 from sse_starlette.sse import EventSourceResponse
 
 from sme_chatbot import config
+from sme_chatbot.api import auth
 from sme_chatbot.api.auth import get_identity
 from sme_chatbot.api.schemas import MAX_BODY_BYTES, ChatRequest, ChatResponse, ChatScope
 from sme_chatbot.api.schemas import Citation as CitationSchema
 from sme_chatbot.api.streaming import error_sse, event_to_sse
 from sme_chatbot.core.chat import stream_chat
-from sme_chatbot.core.domains import DOMAINS, apply_enabled_domains, documents_domain_for
+from sme_chatbot.core.domains import (
+    DOMAINS,
+    RESTRICTED_DOMAIN_MESSAGE,
+    apply_enabled_domains,
+    documents_domain_for,
+    honours_identity,
+)
 from sme_chatbot.core.events import (
     DoneEvent,
     ErrorEvent,
@@ -144,6 +151,7 @@ def create_app() -> FastAPI:
     # Same for ENABLED_DOMAINS: checked and applied here, not when core.domains is imported.
     apply_enabled_domains(config.ENABLED_DOMAINS, require_scope=config.REQUIRE_SCOPE)
     config.check_mcp_settings(config.MCP_ENABLED, config.AUTH_MODE, config.MCP_RESOURCE_URL)
+    _check_access_map()
     if _telemetry_enabled():
         # Imported only here: with both flags off no OpenTelemetry SDK module is loaded.
         from sme_chatbot.telemetry.setup import setup_telemetry
@@ -227,6 +235,8 @@ def create_app() -> FastAPI:
                 status_code=422, detail=f"Unknown domain: {req.domain!r}"
             )
 
+        if not honours_identity(domain.key, identity):
+            raise HTTPException(status_code=403, detail=RESTRICTED_DOMAIN_MESSAGE.format(domain=domain.key))
         identity = _apply_scope(identity, req.scope)
         history = [m.model_dump() for m in req.history]
         setup_started = time.perf_counter()
@@ -298,6 +308,23 @@ def _mount_mcp(app: FastAPI) -> None:
     app.state.mcp_session_manager = session_manager
     app.mount("", mcp_app)
     logger.info("MCP endpoint enabled at /mcp (AUTH_MODE=%s)", config.AUTH_MODE)
+
+
+def _check_access_map() -> None:
+    """Read ``ACCESS_MAP_FILE`` now, so a bad file stops startup; warn when jwt mode has none."""
+    if config.AUTH_MODE == "dev":
+        if config.ACCESS_MAP_FILE:
+            logger.warning("ACCESS_MAP_FILE is ignored with AUTH_MODE=dev: every caller is unrestricted.")
+        return
+    mapping = auth.access_map()  # ValueError on a bad file: startup fails, as for other auth settings
+    if mapping is None:
+        logger.warning(
+            "AUTH_MODE=jwt without ACCESS_MAP_FILE: every valid token can read the whole document library%s. "
+            "Map app roles to documents with ACCESS_MAP_FILE (docs/adr/0009).",
+            ", over MCP too" if config.MCP_ENABLED else "",
+        )
+    else:
+        logger.info("ACCESS_MAP_FILE: %d app role(s) mapped to documents", len(mapping.roles))
 
 
 def _apply_scope(identity: RequestIdentity, scope: ChatScope | None) -> RequestIdentity:

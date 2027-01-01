@@ -31,6 +31,7 @@ src/sme_chatbot/
 ├── api/
 │   ├── main.py             ← FastAPI app: GET /health, GET /config, POST /chat/message (SSE)
 │   ├── auth.py             ← get_identity(): AUTH_MODE=dev|jwt → RequestIdentity
+│   ├── access_map.py       ← ACCESS_MAP_FILE: token app roles → document grants (ADR 0009)
 │   ├── mcp_server.py       ← MCP endpoint at /mcp (MCP_ENABLED, off by default; ADR 0008)
 │   ├── schemas.py          ← request/response models
 │   └── streaming.py        ← ChatEvent → SSE frames
@@ -79,6 +80,7 @@ Runtime — answering a chat message
                      GET /health (open) · GET /config · POST /chat/message (SSE)
           → api/auth.py  AUTH_MODE=dev | jwt (Entra ID JWKS; fails closed;
                          JWT_REQUIRED_ROLE) → RequestIdentity
+              grants from the token's app roles (ACCESS_MAP_FILE, api/access_map.py)
               narrowed by the request's scope.machines (REQUIRE_SCOPE)
           → core/domains.py  ENABLED_DOMAINS; DOCUMENTS_DOMAIN_* (key, title, prompt)
           → core/chat.py: stream_chat()  ⇄  LLM endpoint (OpenAI-compatible, LLM_BASE_URL)
@@ -94,7 +96,7 @@ Runtime — answering a chat message
               documents      └── tools/docsvc_rag.py  search_documents, read_pages → docsvc
                                    │                     (read_pages by document_id;
                                    │                      docsvc holds DocumentService + S3)
-                                   ├── access_filter.py  identity + scope + matricola → Chroma `where`
+                                   ├── access_filter.py  grants + scope + matricola → Chroma `where`
                                    └── lexical_index.py  BM25 candidates, re-fetched from
                                                          Chroma under the same `where`
 
@@ -116,6 +118,7 @@ Runtime — an MCP client calling a tool   [only with MCP_ENABLED; ADR 0008]
 | `src/sme_chatbot/api/main.py` | FastAPI app factory: `GET /health`, `GET /config`, `POST /chat/message` (SSE). Entry point `sme-chatbot-api` runs it on `API_HOST`:8000 (loopback by default; the Docker image sets `0.0.0.0`). Request size limits are in `api/schemas.py` |
 | `src/sme_chatbot/api/mcp_server.py` | MCP endpoint (ADR 0008), mounted by `create_app` only with `MCP_ENABLED`, so with it off no `mcp` module loads. Low-level `mcp` SDK `Server`: advertises each exposed domain's `tool_definitions` as they are and runs them through the domain's dispatcher (documents bound per call to the caller's `RequestIdentity`); document pages and the CDO schema as resources, domain system prompts as prompts. jwt mode plugs `auth.validate_token` into the SDK's bearer middleware and serves RFC 9728 metadata; dev mode trusts `X-User-Id`. `MCP_ENABLED_DOMAINS` narrows `ENABLED_DOMAINS`; `MCP_ALLOWED_HOSTS` extends the Host allowlist. How-to: `docs/procedures/mcp-server.md` |
 | `src/sme_chatbot/api/auth.py` | `get_identity` dependency: `AUTH_MODE=dev` (optional `X-User-Id` header) or `jwt` (Entra ID bearer token, JWKS fetched lazily). Tools only ever see the resulting `RequestIdentity` |
+| `src/sme_chatbot/api/access_map.py` | `ACCESS_MAP_FILE` (ADR 0009): each Entra app role grants `unrestricted: true` or lists of `customers`, `serials`, `categories`; a role's keys AND, a caller's roles OR, no mapped role = nothing. Parsed at startup (a bad file stops it) into `RequestIdentity.grants`, which `access_filter.build_where` turns into an `$or` clause. A restricted caller gets 403 / a tool error on domains that ignore the identity (`core/domains.honours_identity`) |
 | `src/sme_chatbot/core/chat.py` | Framework-agnostic streaming chat loop (`stream_chat`), ported from the old `make_chat_fn`. **Do not change the loop logic without understanding tool call accumulation.** |
 | `src/sme_chatbot/core/llm_api.py` | `LLM_API` switch: `chat_completions` (default) or `responses`. Adapts the `/v1/responses` stream into chat-completions-shaped chunks so `stream_chat`'s loop is the same on both |
 | `src/sme_chatbot/core/domains.py` | `DomainConfig` registry — system prompt + tool definitions per domain (`sample_cdo`, `sample_manuals`, `documents`) |

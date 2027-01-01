@@ -11,6 +11,9 @@ data:
   {{- if .Values.documentsDomain.systemPrompt }}
   DOCUMENTS_SYSTEM_PROMPT_FILE: {{ include "chatbotv2.promptPath" . | quote }}
   {{- end }}
+  {{- if .Values.accessMap }}
+  ACCESS_MAP_FILE: {{ include "chatbotv2.accessMapPath" . | quote }}
+  {{- end }}
   {{- range $key, $value := .Values.config }}
   {{ $key }}: {{ $value | toString | quote }}
   {{- end }}
@@ -25,4 +28,16 @@ metadata:
 data:
   documents.txt: |-
     {{- .Values.documentsDomain.systemPrompt | nindent 4 }}
+{{- end }}
+{{- if .Values.accessMap }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "chatbotv2.fullname" . }}-access-map
+  labels:
+    {{- include "chatbotv2.labels" . | nindent 4 }}
+data:
+  access-map.yaml: |-
+    {{- toYaml .Values.accessMap | nindent 4 }}
 {{- end }}
