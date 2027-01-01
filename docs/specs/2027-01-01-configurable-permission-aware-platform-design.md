@@ -374,7 +374,7 @@ Rejected:
 | Review and audit | Git history of the map; Entra's audit log | A new audit trail to build | Split across two places |
 | Works for MCP and the portal alike | Yes: the same token | Yes | Yes |
 
-**Decision (recommended to `gmacario`): A**, extending ADR 0009. The
+**Decision: A**, extending ADR 0009 (chosen by `gmacario` on 2027-01-01). The
 organisation's identity provider already owns who is who; a second user
 database would drift from it and needs an admin surface we would have to
 secure. The access map stays a reviewed file, now granting per source.
@@ -706,7 +706,7 @@ working.
 
 | # | Question or risk | Owner | Proposed handling |
 | --- | --- | --- | --- |
-| Q1 | Identity source: A (recommended), B or C | `gmacario` | Decide on this PR; ADR 0012 records it |
+| Q1 | Identity source: A, B or C | `gmacario` | **Decided: A** (2027-01-01), recorded in ADR 0012 |
 | Q2 | Does the .NET portal need to list the caller's available sources, not only assistants? | Portal team | Additive field in `GET /config` if so |
 | Q3 | Should ADR 0004's chunkers and embedding providers become an extension point too? | Maintainers | Not now: no deployment has asked. The entry-point mechanism would fit if one does |
 | Q4 | Tool retrieval past ~20 sources per assistant | Maintainers | Revisit when an assistant reaches it; measure first with `sme-chatbot-eval` |
