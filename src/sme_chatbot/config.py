@@ -135,6 +135,10 @@ REQUIRE_SCOPE = _get_bool("REQUIRE_SCOPE", "false")
 # enterprise app has "Assignment required" in Entra. Set it to the role granted to the one client
 # that may call the API.
 JWT_REQUIRED_ROLE = os.environ.get("JWT_REQUIRED_ROLE", "").strip()
+# YAML file mapping the token's app roles to the documents each may read (jwt mode; ADR-0009).
+# Empty = every valid token sees the whole library, with a warning at startup. A role the file
+# does not name grants nothing; a file that doesn't parse stops the backend.
+ACCESS_MAP_FILE = os.environ.get("ACCESS_MAP_FILE", "").strip()
 
 _GUID_RE = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
 _PLACEHOLDERS = {"", "changeme"}
@@ -206,8 +210,8 @@ ENABLED_DOMAINS = os.environ.get("ENABLED_DOMAINS", "").strip()
 # --- MCP endpoint (api/mcp_server.py, ADR 0008) -----------------------------
 
 # Serve the exposed domains' tools to MCP clients over streamable HTTP at /mcp, with
-# the same AUTH_MODE as /chat/message. Off by default: until the jwt claim mapping
-# lands, every authenticated caller (every caller in dev mode) sees the whole library.
+# the same AUTH_MODE as /chat/message. Off by default. Without ACCESS_MAP_FILE in jwt
+# mode, every authenticated caller (every caller in dev mode) sees the whole library.
 MCP_ENABLED = _get_bool("MCP_ENABLED", "false")
 # Comma-separated domain keys MCP exposes, among those ENABLED_DOMAINS keeps. Empty = all
 # of them. A key that names no enabled domain stops startup.

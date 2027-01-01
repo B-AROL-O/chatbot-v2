@@ -99,22 +99,41 @@ def internal_error_message(ref: str) -> str:
 ChatEvent = TokenEvent | ToolCallEvent | ToolResultEvent | DoneEvent | ErrorEvent
 
 
+@dataclass(frozen=True)
+class AccessGrant:
+    """What one app role lets a caller read (ADR-0009): chunk key -> permitted values.
+
+    Keys are chunk metadata keys (``customer``, ``serial``, ``category``), values
+    lowercase, as the chunks store them. The keys of one grant combine with AND.
+    """
+
+    values: dict[str, tuple[str, ...]]
+
+
 @dataclass
 class RequestIdentity:
     """Caller identity resolved by the API auth layer (§4.2).
 
     Handlers and tools receive this only — they never read headers or tokens
-    directly. ``permitted_document_ids=None`` means unrestricted (this phase's
-    default for both ``AUTH_MODE=dev`` and the stubbed ``AUTH_MODE=jwt`` claim
-    mapping).
+    directly. ``permitted_document_ids=None`` means unrestricted.
+
+    ``grants`` is what the caller's app roles allow (ADR-0009): ``None`` =
+    unrestricted (``AUTH_MODE=dev``, no ``ACCESS_MAP_FILE``, or an unrestricted
+    role), a list = the union of those grants, ``[]`` = nothing.
 
     ``permitted_serials`` is the list of machines the caller may see, as the
     request's ``scope.machines`` sent it (``None`` = no machine restriction).
     Retrieval keeps only chunks whose ``serial`` tag equals one of them,
-    ignoring case; an empty list matches nothing.
+    ignoring case; an empty list matches nothing. It narrows ``grants``.
     """
 
     user_id: str | None = None
     permitted_document_ids: list[str] | None = None
     scopes: dict[str, str] = field(default_factory=dict)
     permitted_serials: list[str] | None = None
+    grants: list[AccessGrant] | None = None
+
+    @property
+    def restricted(self) -> bool:
+        """True when the caller's roles limit what they may read."""
+        return self.grants is not None

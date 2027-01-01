@@ -161,6 +161,18 @@ def _translate(where: dict | None) -> tuple[list[str], list]:
             clauses += c
             params += p
         return clauses, params
+    if "$or" in where:
+        # The grants of ADR-0009. An alternative missing a dropped condition is
+        # only wider; one with none left matches anything, so the OR goes.
+        alternatives: list[str] = []
+        params = []
+        for sub in where["$or"]:
+            c, p = _translate(sub)
+            if not c:
+                return [], []
+            alternatives.append("(" + " AND ".join(c) + ")")
+            params += p
+        return ["(" + " OR ".join(alternatives) + ")"], params
     if len(where) != 1:
         return [], []
     key, cond = next(iter(where.items()))

@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.13"
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'win32'",
@@ -2646,7 +2646,6 @@ wheels = [
 name = "sme-chatbot"
 version = "0.0.0"
 source = { editable = "." }
-default-groups = "all"
 dependencies = [
     { name = "python-dotenv" },
 ]
@@ -2667,6 +2666,7 @@ backend = [
     { name = "opentelemetry-instrumentation-logging" },
     { name = "opentelemetry-sdk" },
     { name = "pyjwt", extra = ["crypto"] },
+    { name = "pyyaml" },
     { name = "sse-starlette" },
     { name = "tokenizers" },
     { name = "uvicorn" },
@@ -2724,6 +2724,7 @@ backend = [
     { name = "opentelemetry-instrumentation-logging", specifier = ">=0.67b1" },
     { name = "opentelemetry-sdk", specifier = ">=1.46" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.15" },
+    { name = "pyyaml", specifier = ">=6.0" },
     { name = "sse-starlette", specifier = ">=2.1" },
     { name = "tokenizers", specifier = ">=0.22" },
     { name = "uvicorn", specifier = ">=0.30" },

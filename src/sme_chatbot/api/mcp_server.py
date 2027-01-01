@@ -45,7 +45,13 @@ from starlette.applications import Starlette
 
 from sme_chatbot import config
 from sme_chatbot.api import auth
-from sme_chatbot.core.domains import DomainConfig, enabled_keys, make_documents_dispatch
+from sme_chatbot.core.domains import (
+    RESTRICTED_DOMAIN_MESSAGE,
+    DomainConfig,
+    enabled_keys,
+    honours_identity,
+    make_documents_dispatch,
+)
 from sme_chatbot.core.events import RequestIdentity
 from sme_chatbot.telemetry import names as metric_names
 from sme_chatbot.telemetry.recorder import NULL_RECORDER, NullRecorder, error_type_of
@@ -300,6 +306,9 @@ def build_server(
         except PermissionError:
             logger.warning("mcp: refused tools/call %s without a validated token", params.name)
             return tool_result(json.dumps({"error": "Not authenticated"}))
+        if not honours_identity(entry.domain_key, identity):
+            logger.info("mcp: refused tools/call %s for a caller restricted by app roles", params.name)
+            return tool_result(json.dumps({"error": RESTRICTED_DOMAIN_MESSAGE.format(domain=entry.domain_key)}))
         dispatch = dispatcher_for(domains[entry.domain_key], identity)
         arguments = dict(params.arguments or {})
         started = time.perf_counter()

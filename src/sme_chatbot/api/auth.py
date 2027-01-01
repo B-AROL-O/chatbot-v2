@@ -14,8 +14,9 @@
   client the API serves. An unknown ``kid``
   refreshes the keys at most once per ``_JWKS_MIN_REFRESH_SECONDS`` (a failed
   download counts too), so junk tokens cannot turn every request into a key
-  download, and concurrent requests share one download. Claim→scope mapping is a stub:
-  any validated token yields an unrestricted ``RequestIdentity``.
+  download, and concurrent requests share one download. With ``ACCESS_MAP_FILE``,
+  the token's app roles decide which documents the identity may read
+  (``access_map.py``, ADR-0009); without it, a valid token is unrestricted.
 
 Handlers/tools never see headers or tokens directly — only the
 ``RequestIdentity`` returned here.
@@ -33,6 +34,7 @@ import jwt
 from fastapi import Header, HTTPException, status
 
 from sme_chatbot import config
+from sme_chatbot.api.access_map import AccessMap, load_access_map
 from sme_chatbot.core.events import RequestIdentity
 
 logger = logging.getLogger(__name__)
@@ -254,12 +256,39 @@ def validate_token(token: str) -> dict:
     return _validate_jwt(token)
 
 
+_access_map_cache: tuple[str, AccessMap] | None = None
+_access_map_lock = threading.Lock()
+
+
+def access_map() -> AccessMap | None:
+    """The parsed ``ACCESS_MAP_FILE``, read once per path; ``None`` when it is unset.
+
+    ``create_app`` calls it at startup, so a bad file stops the backend there
+    rather than failing requests; it raises ``ValueError`` on one.
+    """
+    global _access_map_cache
+    path = config.ACCESS_MAP_FILE
+    if not path:
+        return None
+    cached = _access_map_cache
+    if cached is not None and cached[0] == path:
+        return cached[1]
+    with _access_map_lock:
+        if _access_map_cache is None or _access_map_cache[0] != path:
+            _access_map_cache = (path, load_access_map(path))
+        return _access_map_cache[1]
+
+
 def identity_from_claims(claims: dict) -> RequestIdentity:
-    """The ``RequestIdentity`` of a validated token, for the chat endpoint and MCP alike."""
+    """The ``RequestIdentity`` of a validated token, for the chat endpoint and MCP alike.
+
+    With an access map, the ``roles`` claim decides what it may read: a token
+    with no mapped role gets ``grants=[]``, nothing (ADR-0009).
+    """
     user_id = claims.get("oid") or claims.get("sub")
-    # Claim -> scope mapping stub (report §12.3 fills this in later):
-    # a validated token always yields an unrestricted identity for now.
-    return RequestIdentity(user_id=user_id, permitted_document_ids=None, scopes={})
+    mapping = access_map()
+    grants = None if mapping is None else mapping.grants_for(claims.get("roles"))
+    return RequestIdentity(user_id=user_id, permitted_document_ids=None, scopes={}, grants=grants)
 
 
 def dev_identity(user_id: str | None) -> RequestIdentity:
