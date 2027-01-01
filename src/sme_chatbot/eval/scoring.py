@@ -653,11 +653,45 @@ def _citation_name(citation: dict) -> str:
     return str(citation.get("filename") or citation.get("source") or "").strip()
 
 
+_EXTENSION_RE = re.compile(r"\.(pdf|docx?|xlsx?|txt|md)\Z", re.IGNORECASE)
+
+
 def _document_key(name: str) -> str:
-    """Comparable form of a document name: basename, folded, extension dropped."""
-    base = re.split(r"[\\/]", name.strip())[-1]
-    base = re.sub(r"\.(pdf|docx?|xlsx?|txt|md)\Z", "", base, flags=re.IGNORECASE)
-    return squash(base)
+    """Comparable form of a document name: folded, extension dropped, folders kept.
+
+    ``filename`` is relative to its source: an S3 object's key under the bucket
+    prefix (``manual/91123/Manuale.pdf``), a DocumentService file's name
+    (``Manuale.pdf``). Keeping the folders stops those two from matching (#68).
+    """
+    parts = [part for part in re.split(r"[\\/]", name.strip()) if part]
+    if not parts:
+        return ""
+    parts[-1] = _EXTENSION_RE.sub("", parts[-1])
+    return "/".join(squash(part) for part in parts)
+
+
+def _basename_key(name: str) -> str:
+    """``_document_key`` of the last path segment only.
+
+    For a citation from a backend older than the ``filename`` field, whose
+    ``source`` could carry the network share in front of the name.
+    """
+    parts = [part for part in re.split(r"[\\/]", name.strip()) if part]
+    return _document_key(parts[-1]) if parts else ""
+
+
+def is_gold_document(item: EvalItem, document_id: object, name: str, *, legacy: bool = False) -> bool:
+    """Whether a citation or a retrieved chunk comes from the item's gold document.
+
+    With the item's ``Document ID``, only that id matches: a same-name document
+    never does. Without it, the names are compared as ``_document_key`` (or
+    ``_basename_key`` for a ``legacy`` citation that has only ``source``).
+    """
+    if item.gold_document_id:
+        return str(document_id or "").strip() == item.gold_document_id
+    key = _basename_key if legacy else _document_key
+    gold = key(item.gold_document)
+    return bool(gold) and key(name) == gold
 
 
 # ---------------------------------------------------------------------------
@@ -684,6 +718,7 @@ class CitationScore:
 
     n_citations: int = 0
     gold_document: str = ""
+    gold_document_id: str = ""
     gold_doc_cited: bool = False
     documents: list[str] = field(default_factory=list)
     other_documents: list[str] = field(default_factory=list)
@@ -778,18 +813,20 @@ def score_citations(item: EvalItem, citations: list[dict]) -> CitationScore:
     distinct-document count and the ``_IT``/``_DE``/``_EN`` breakdown are what
     over-citation and cross-language contamination look like in numbers.
     """
-    score = CitationScore(n_citations=len(citations), gold_document=item.gold_document)
-    gold_key = _document_key(item.gold_document)
+    score = CitationScore(
+        n_citations=len(citations), gold_document=item.gold_document, gold_document_id=item.gold_document_id
+    )
     gold_lang = _LANG_SUFFIX_RE.search(item.gold_document)
     gold_lang_code = gold_lang.group(1).lower() if gold_lang else None
 
     for citation in citations:
         name = _citation_name(citation)
         if name:
-            key = _document_key(name)
+            legacy = not citation.get("filename")
+            key = _basename_key(name) if legacy else _document_key(name)
             if key not in score.documents:
                 score.documents.append(key)
-            if key == gold_key:
+            if is_gold_document(item, citation.get("document_id"), name, legacy=legacy):
                 score.gold_doc_cited = True
             elif key not in score.other_documents:
                 score.other_documents.append(key)

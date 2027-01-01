@@ -44,6 +44,9 @@ COL_COMPORTAMENTO = "Comportamento atteso"
 COL_CAPITOLO = "Capitolo fonte"
 COL_PAGINA = "Pag. stampata"
 COL_DOCUMENTO = "Documento"
+# Optional: the gold document's ``document_id``. When set, only that document counts as
+# the gold one, so a different document with the same name never does (#68).
+COL_DOCUMENT_ID = "Document ID"
 
 # The workbook's yellow columns — filled in by the runner, never read from.
 COL_RISPOSTA_CORRETTA = "Risposta corretta? (S/N/P)"
@@ -133,6 +136,7 @@ class EvalItem:
     pag_stampata: str
     documento: str
     raw: dict[str, str] = field(repr=False, default_factory=dict)
+    document_id: str = ""
 
     # --- derived (plan WP1 table)
     serial: str | None = None
@@ -154,6 +158,10 @@ class EvalItem:
     @property
     def gold_document(self) -> str:
         return self.documento
+
+    @property
+    def gold_document_id(self) -> str:
+        return self.document_id
 
     @property
     def anchors(self) -> tuple[Anchor, ...]:
@@ -318,6 +326,7 @@ def _build_item(row: dict[str, str], get: dict[str, str], rubric: dict[str, dict
         pag_stampata=cell(COL_PAGINA),
         documento=cell(COL_DOCUMENTO),
         raw=dict(row),
+        document_id=cell(COL_DOCUMENT_ID),
         serial=serial,
         language=detect_language(domanda),
         expects_refusal=categoria == CATEGORIA_REFUSAL,

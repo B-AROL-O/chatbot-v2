@@ -28,6 +28,23 @@ checkout, the runner stops with a message saying where to get the data. This
 repo's eval tests run on the synthetic set in `tests/fixtures/eval/`; tests that
 pin a real golden set belong to the deployment that owns it.
 
+### The gold document: `Documento` and `Document ID`
+
+Both tools decide whether a citation or a retrieved chunk comes from the gold
+document:
+
+- **`Document ID`** (optional column): the gold document's `document_id`, as a
+  citation or a `search_documents` result reports it. When set, only that
+  document counts, so a different document with the same name never does.
+- **`Documento`** otherwise: compared with the document's `filename`, ignoring
+  case, accents and the extension, **folders included**. An S3 object's
+  `filename` is its key under the bucket prefix (`manual/91123/Manuale.pdf`), a
+  DocumentService file's is its name (`Manuale.pdf`): those two no longer match.
+  Write `Documento` as the source names the file.
+
+Give an item a `Document ID` when its `Documento` names more than one document.
+`sme-chatbot-eval-retrieval` lists those items on stderr (below).
+
 ## Step 1 — a backend with the corpus in it
 
 Nothing below is meaningful without a backend whose `documents` collection
@@ -259,6 +276,10 @@ matricola, and prints the rank of the first result from the gold document
 within `Pag. stampata + --page-offset ± --page-tolerance` under `dense`,
 `lexical` and `hybrid`, plus recall@1/5/10/20. Items without a gold page
 (refusals, scoping) are skipped. `--json PATH` also writes the ranks.
+
+Before ranking, it lists on stderr each item without a `Document ID` whose
+`Documento` names more than one document under its matricola, with their ids:
+a hit for such an item may come from the wrong one.
 
 A hit here is not a correct answer: the LLM still has to read and use the
 chunk. But a miss here usually means the answer never reaches the model.
