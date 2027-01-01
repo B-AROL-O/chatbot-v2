@@ -6,12 +6,12 @@ tools over the [Model Context Protocol](https://modelcontextprotocol.io) at
 `/mcp`; the client's own model does the reasoning and no LLM of ours runs. Why
 it is built this way: [ADR 0008](../adr/0008-mcp-server-inside-the-backend-raw-tools-only.md).
 
-> **Before you enable it.** A validated Entra token still maps to an
-> *unrestricted* identity (the claim mapping in `api/auth.py` is a stub), and
-> `AUTH_MODE=dev` needs no token at all. With MCP on, every authenticated
-> caller — or, in dev mode, every caller who can reach the port — can read the
-> whole library. Keep dev mode on `localhost`, and in jwt mode use
-> `JWT_REQUIRED_ROLE` to limit who gets a token the API accepts.
+> **Before you enable it.** In jwt mode, set `ACCESS_MAP_FILE`: each caller then
+> reads only what their Entra app roles grant
+> ([ADR 0009](../adr/0009-document-access-from-entra-app-roles-and-a-mapping-file.md)),
+> and a caller with no mapped role reads nothing. Without it a valid token reads
+> the whole library, and the backend warns at startup. `AUTH_MODE=dev` needs no
+> token at all: keep it on `localhost`.
 
 ---
 
@@ -110,7 +110,14 @@ MCP_ENABLED=true
 MCP_RESOURCE_URL=https://chatbot.example.com/mcp
 MCP_OAUTH_SCOPES=api://<api-app-id>/access_as_user
 MCP_ALLOWED_HOSTS=chatbot.example.com
+ACCESS_MAP_FILE=/app/data/access-map.yaml
 ```
+
+`ACCESS_MAP_FILE` maps the token's app roles to the documents each may read,
+as on `/chat/message` ([format](api-reference.md#document-access-by-app-role)).
+MCP has no `scope.machines`, so the roles are all that limits a caller. A
+caller whose roles restrict them gets an error from the `query_cdo_db`,
+`search_docs` and `search_manuals` tools, whose domains ignore the roles.
 
 Entra ID side:
 
@@ -132,6 +139,8 @@ Entra ID side:
    Other clients: see their documentation.
 3. If you set `JWT_REQUIRED_ROLE`, assign that app role to the users who may
    connect.
+4. Define the app roles the access map names on the API's app registration,
+   and assign them to the users or groups who should read those documents.
 
 > Not yet verified end to end: an interactive sign-in from an MCP client
 > against Entra. The token checks and the metadata are covered by
@@ -153,6 +162,12 @@ config:
   MCP_RESOURCE_URL: https://chatbot.example.com/mcp
   MCP_OAUTH_SCOPES: api://my-app/access_as_user
   MCP_ALLOWED_HOSTS: chatbot.example.com
+accessMap:         # mounted as ACCESS_MAP_FILE
+  roles:
+    Chatbot.Staff:
+      unrestricted: true
+    Chatbot.Acme:
+      customers: [acme]
 gradio:
   enabled: false   # the Gradio frontend cannot send a token: jwt mode needs it off
 ingress:
@@ -197,4 +212,5 @@ affinity across replicas.
 | `401` with `WWW-Authenticate: Bearer … resource_metadata=…` | jwt mode, no or invalid token: the client should sign in at the URL given there |
 | Backend does not start: `needs MCP_RESOURCE_URL` | jwt mode with MCP on and no public URL set |
 | Backend does not start: `MCP_ENABLED_DOMAINS` | It names a domain that `ENABLED_DOMAINS` leaves out, or a typo |
-| `search_documents` returns nothing | Same causes as in a chat: an empty store, filters that match nothing, or `REQUIRE_SCOPE=true` |
+| `search_documents` returns nothing | Same causes as in a chat: an empty store, filters that match nothing, `REQUIRE_SCOPE=true`, or a token with no role in `ACCESS_MAP_FILE` |
+| A tool answers "not filtered by them" | The caller's app roles restrict them, and that tool's domain ignores the roles |

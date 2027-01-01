@@ -76,6 +76,7 @@ values. [`values.yaml`](../../charts/chatbotv2/values.yaml) documents each key.
 | `LLM_API_TOKEN`, `DOCSVC_READ_CLIENT_SECRET`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `HF_TOKEN`, `OTEL_EXPORTER_OTLP_HEADERS` (and its `_METRICS_` / `_LOGS_` variants) | `secrets`, or a Secret you manage named by `existingSecret` |
 | any other backend setting (`AUTH_MODE`, `RETRIEVAL_WARMUP`, `DOCSVC_*`, `LANGFUSE_*`, `OTEL_*`, ...) | `config`, e.g. `config: {AUTH_MODE: jwt}` |
 | `DOCUMENTS_SYSTEM_PROMPT_FILE` | `documentsDomain.systemPrompt`: the prompt text itself, mounted as a file |
+| `ACCESS_MAP_FILE` | `accessMap`: the app role → document access map itself (`roles:` ...), mounted as a file. In jwt mode without it, every valid token reads the whole library, and the install notes warn. Format: [`api-reference.md`](api-reference.md#document-access-by-app-role) |
 | `GRADIO_TITLE`, `GRADIO_USER_ID` | `gradio.title`, `gradio.userId` |
 | `GRADIO_AUTH_USERNAME`, `GRADIO_AUTH_PASSWORD` | `gradio.auth.username`, and `gradio.auth.password` or a Secret you manage named by `gradio.auth.existingSecret` (key `GRADIO_AUTH_PASSWORD`). See [Exposing the services](#exposing-the-services) |
 

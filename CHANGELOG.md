@@ -3,6 +3,19 @@
 Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 [GitHub Releases page](https://github.com/B-AROL-O/chatbot-v2/releases).
 
+## Unreleased
+
+- `ACCESS_MAP_FILE` (jwt mode): the token's Entra app roles decide which
+  documents a caller reads, in chat and over MCP. A YAML file maps each role to
+  the whole library (`unrestricted: true`) or to lists of `customers`, `serials`
+  and `categories`; a caller's roles add up, and a token with no mapped role
+  reads nothing. A caller whose roles restrict them gets `403` on the
+  `sample_cdo` and `sample_manuals` domains, which ignore the roles. A file that
+  does not parse stops the API. Without the file nothing changes, and the API
+  warns at startup. See `docs/procedures/api-reference.md` and ADR 0009 (#107)
+- Helm chart 0.8.0: `accessMap` holds the map and mounts it as
+  `ACCESS_MAP_FILE`; the install notes warn in jwt mode without one
+
 ## 2.8.0 — 2027-01-01
 
 The first release of 2027: SME Chatbot now serves MCP clients, so assistants and

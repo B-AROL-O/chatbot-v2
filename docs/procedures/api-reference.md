@@ -19,7 +19,7 @@ Controlled by `AUTH_MODE` (see `.env.example`):
 | Mode | Behavior |
 | ---- | -------- |
 | `dev` (default) | No `Authorization` required. Optional `X-User-Id` header sets the caller's `user_id`; identity is otherwise unrestricted. |
-| `jwt` | Requires `Authorization: Bearer <token>`, validated against Entra ID. A validated token currently still yields an unrestricted identity — claim→scope mapping is a stub (see `api/auth.py`). |
+| `jwt` | Requires `Authorization: Bearer <token>`, validated against Entra ID. With `ACCESS_MAP_FILE`, the token's app roles decide which documents the caller may read (see [Document access by app role](#document-access-by-app-role)); without it, a validated token is unrestricted. |
 
 `AUTH_MODE` is read in any case. When the API starts, any value other than
 `dev` or `jwt` stops it instead of falling back to `dev`; the other programs
@@ -63,8 +63,46 @@ download on every request.
 
 Handlers and tools never see the raw header/token — only the resolved
 `RequestIdentity` (`user_id`, `permitted_document_ids`, `scopes`,
-`permitted_serials`). `permitted_serials` comes from the request body's
-`scope`, not from a header; see [Request scope](#request-scope) below.
+`permitted_serials`, `grants`). `grants` comes from the token's app roles (below);
+`permitted_serials` from the request body's `scope`, not from a header; see
+[Request scope](#request-scope).
+
+### Document access by app role
+
+In `jwt` mode, `ACCESS_MAP_FILE` names a YAML file that maps the token's `roles`
+claim (Entra app roles) to the documents each role may read
+([ADR 0009](../adr/0009-document-access-from-entra-app-roles-and-a-mapping-file.md)):
+
+```yaml
+roles:
+  Chatbot.Staff:
+    unrestricted: true        # the whole library
+  Chatbot.Acme:
+    customers: [acme]         # documents whose customer is acme
+  Chatbot.Service.90001:
+    serials: ["90001"]        # the manuals of machine 90001
+    categories: [manual]
+```
+
+- **Values** are those the documents carry (`customer`, `serial`, `category`),
+  compared ignoring case. Quote serials, so YAML keeps leading zeros.
+- **One role's keys combine with AND; a caller's roles with OR.** An
+  unrestricted role wins over every other.
+- **No mapped role, no documents.** Roles are compared exactly, as Entra issues
+  them.
+- **Narrowing only.** `scope.machines` and the filters a tool is called with
+  are combined with the roles: they narrow what the roles give, never widen it.
+- **Other domains.** `sample_cdo` and `sample_manuals` ignore the roles, so a
+  caller whose roles restrict them gets `403` there. Unrestricted callers use
+  them as before.
+- **Checked at startup.** A file that can't be read, isn't valid YAML, names an
+  unknown key or has an empty grant stops the API. Without `ACCESS_MAP_FILE` a
+  validated token is unrestricted, and the API logs a warning at startup.
+  `AUTH_MODE=dev` ignores the file.
+
+The file is read once: restart the API after changing it. Define each role in
+the API's app registration and assign it to users or groups in Entra; the file
+only interprets the role values.
 
 ## `GET /health`
 

@@ -1,6 +1,6 @@
 # 0003. Document access is filtered at query time via business-key chunk metadata
 
-- **Status:** Accepted (implemented; JWT claim→scope mapping still stubbed)
+- **Status:** Accepted (implemented; the JWT claim mapping is [ADR-0009](0009-document-access-from-entra-app-roles-and-a-mapping-file.md))
 - **Date:** 2026-07-02 — backfilled 2026-07-07 from
   [`docs/specs/2026-07-02-backend-split-and-docsvc-ingestion-plan.md`](../specs/2026-07-02-backend-split-and-docsvc-ingestion-plan.md)
   §1 ("Decisions already made") and §4.2–4.3
@@ -30,10 +30,10 @@ narrow but never widen what identity permits; an empty permitted set matches not
 
 - Entitlement changes (user moves group, permission revoked) need no re-ingestion —
   only the identity resolution changes.
-- The filter is exactly as trustworthy as the identity resolution feeding it; in
-  `AUTH_MODE=jwt` the claim→scope mapping is currently a stub returning an
-  unrestricted identity, so real enforcement waits on that mapping (the planned
-  machine-docs work must define how business groups map into `scopes`).
+- The filter is exactly as trustworthy as the identity resolution feeding it. In
+  `AUTH_MODE=jwt` the token's app roles map to `customer`, `serial` and
+  `category` grants through `ACCESS_MAP_FILE` ([ADR-0009](0009-document-access-from-entra-app-roles-and-a-mapping-file.md));
+  without that file a validated token is unrestricted.
 - The chunks hold a copy of the business keys, so a change at the source counts only once
   ingestion has run. Every run therefore compares the keys of each document it lists and
   updates those that differ, even when the content is already indexed.
