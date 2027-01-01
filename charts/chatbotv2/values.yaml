@@ -38,6 +38,7 @@ config: {}
 #  RETRIEVAL_WARMUP: "on"
 #  ENABLED_DOMAINS: documents
 #  LOG_LEVEL: INFO
+#  LOG_FORMAT: json   # one JSON object per line on stdout; default text
 #  OTEL_METRICS_ENABLED: "true"
 #  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.monitoring:4318
 #  # MCP endpoint at /mcp (docs/procedures/mcp-server.md). With an ingress to the

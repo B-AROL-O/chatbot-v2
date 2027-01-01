@@ -33,6 +33,7 @@ from sme_chatbot.core.events import (
     internal_error_message,
     new_error_ref,
 )
+from sme_chatbot.log_format import check_log_format, configure_logging, uvicorn_log_config
 from sme_chatbot.telemetry import names as metric_names
 from sme_chatbot.telemetry.recorder import ERROR_CANCELLED, NULL_RECORDER, NullRecorder, error_type_of
 from sme_chatbot.tools import docsvc_rag
@@ -136,7 +137,7 @@ def _telemetry_enabled() -> bool:
 
 
 def create_app() -> FastAPI:
-    logging.basicConfig(level=getattr(logging, config.LOG_LEVEL.upper(), logging.INFO))
+    configure_logging(config.LOG_LEVEL, check_log_format(config.LOG_FORMAT))
     # Fail closed: a mistyped AUTH_MODE or missing jwt settings stop the API, not the other CLIs.
     config.check_auth_settings(
         config.AUTH_MODE, config.JWT_TENANT_ID, config.JWT_AUDIENCE, config.JWT_REQUIRED_ROLE
@@ -353,6 +354,15 @@ def _finish_request(
 def _log_request(domain_key: str, identity: RequestIdentity, message: str, usage: dict) -> None:
     # Durations only, never message content.
     timings = usage.get("timings") or {}
+    fields = {
+        "event": "chat_request",
+        "domain": domain_key,
+        "user_id": identity.user_id,
+        "message_len": len(message),
+        "rounds": usage.get("rounds", 0),
+        "round_limit_hit": usage.get("round_limit_hit", False),
+        **{key: timings.get(key) for key in _TIMING_KEYS},
+    }
     logger.info(
         "chat/message domain=%s user_id=%s message_len=%d rounds=%s round_limit_hit=%s "
         "setup_ms=%s total_ms=%s ttft_ms=%s llm_ms=%s tool_ms=%s tool_wall_ms=%s",
@@ -367,7 +377,11 @@ def _log_request(domain_key: str, identity: RequestIdentity, message: str, usage
         timings.get("llm_ms"),
         timings.get("tool_ms"),
         timings.get("tool_wall_ms"),
+        extra=fields,  # the same values as fields of their own, for LOG_FORMAT=json
     )
+
+
+_TIMING_KEYS = ("setup_ms", "total_ms", "ttft_ms", "llm_ms", "tool_ms", "tool_wall_ms")
 
 
 def _stream_events(
@@ -488,7 +502,11 @@ def cli() -> None:
     """Entry point for the ``sme-chatbot-api`` script — runs uvicorn on ``API_HOST``:8000."""
     import uvicorn
 
-    uvicorn.run(create_app(), host=config.API_HOST, port=8000, log_level=config.LOG_LEVEL.lower())
+    app = create_app()  # checks LOG_FORMAT before uvicorn configures its loggers
+    log_config = uvicorn_log_config(check_log_format(config.LOG_FORMAT))
+    # Only in json mode: log_config=None would turn uvicorn's own logging off.
+    options = {"log_config": log_config} if log_config is not None else {}
+    uvicorn.run(app, host=config.API_HOST, port=8000, log_level=config.LOG_LEVEL.lower(), **options)
 
 
 if __name__ == "__main__":

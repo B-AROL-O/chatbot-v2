@@ -328,6 +328,8 @@ EVAL_RESULTS_DIR = os.environ.get("EVAL_RESULTS_DIR", "").strip() or "data/eval/
 # --- Logging ----------------------------------------------------------------
 
 LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO")
+# API process stdout: "text" (default) or "json", one object per line (log_format.py, #25).
+LOG_FORMAT = os.environ.get("LOG_FORMAT", "text")
 
 # --- OpenTelemetry export (API only; issue #22) -----------------------------
 

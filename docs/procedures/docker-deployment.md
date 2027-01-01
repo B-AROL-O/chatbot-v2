@@ -674,6 +674,28 @@ docker run --rm -v "$PWD/alloy:/etc/alloy:ro" grafana/alloy:v1.20.1 validate /et
 docker compose restart alloy
 ```
 
+### JSON log lines: `LOG_FORMAT=json`
+
+With `LOG_FORMAT=json` in `.env`, `chatbot-api` writes one JSON object per
+line, uvicorn's own lines included: `timestamp`, `level`, `logger`,
+`message`, and each record's fields as keys of their own, numbers as numbers.
+The request line carries `event="chat_request"` with `domain`, `rounds` and
+the timings (`setup_ms`, `total_ms`, `ttft_ms`, `llm_ms`, `tool_ms`,
+`tool_wall_ms`); access lines carry `method`, `path` and `status_code`.
+`trace_id` and `span_id` appear when a span is active.
+
+Alloy needs no change: it ships the lines as they are. Loki parses them at
+query time, so a filter needs no regex:
+
+```logql
+{job="chatbot", compose_service="chatbot-api"} | json | event="chat_request" | total_ms > 10000
+```
+
+A `stage.json` in `alloy/client.alloy` is only worth adding to turn fields
+into labels or structured metadata, which this stack does not need. The
+default, `LOG_FORMAT=text`, prints exactly what earlier versions did. Only the
+API process follows the setting; the Gradio frontend stays text.
+
 ## Exporting metrics and logs over OTLP
 
 The backend (`chatbot-api` only) can push metrics and its log records over
