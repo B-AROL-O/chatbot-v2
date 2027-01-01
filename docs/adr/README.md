@@ -39,3 +39,4 @@ sign it deserves one.
 | [0006](0006-s3-compatible-object-store-as-a-second-documents-source.md) | An S3-compatible bucket is a second source of the documents domain, in the same collection; deleted objects go only with `--prune` |
 | [0007](0007-local-models-run-on-onnx-runtime.md) | The embedding model and the reranker run on ONNX Runtime, not PyTorch; same model, same vectors |
 | [0008](0008-mcp-server-inside-the-backend-raw-tools-only.md) | The retrieval tools are served over MCP (streamable HTTP at `/mcp`) from inside the backend, with the chat endpoint's auth; no server-side LLM |
+| [0009](0009-document-access-from-entra-app-roles-and-a-mapping-file.md) | In jwt mode the token's app roles decide which documents a caller reads, through the `ACCESS_MAP_FILE` mapping; no mapped role, no documents |
