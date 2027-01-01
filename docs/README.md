@@ -41,6 +41,12 @@ path.
   frozen and cited from code)
 - [`adr/`](adr/README.md) — the standing architecture decisions in one page each
 
+**Under review**
+
+- [`specs/2027-01-01-configurable-permission-aware-platform-design.md`](specs/2027-01-01-configurable-permission-aware-platform-design.md)
+  — *proposed*: sources declared in one file, plugins, per-source access by app
+  role (issue #55; ADRs 0010–0013)
+
 **Doing things**
 
 - [`procedures/api-reference.md`](procedures/api-reference.md) — practical
