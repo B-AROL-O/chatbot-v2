@@ -3,6 +3,13 @@
 Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 [GitHub Releases page](https://github.com/B-AROL-O/chatbot-v2/releases).
 
+## Unreleased
+
+- `LOG_FORMAT=json` makes the backend API write one JSON object per stdout
+  line, uvicorn's lines included: the request timings become numeric fields
+  (`total_ms`, `ttft_ms`, …) and access lines carry `status_code`, so a log
+  backend filters without regexes. The default, `text`, is unchanged (#25)
+
 ## 2.8.0 — 2027-01-01
 
 The first release of 2027: SME Chatbot now serves MCP clients, so assistants and
