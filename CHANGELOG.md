@@ -3,6 +3,14 @@
 Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 [GitHub Releases page](https://github.com/B-AROL-O/chatbot-v2/releases).
 
+## Unreleased
+
+- `read_pages` rebuilds each page from where its chunks sit (`char_start`,
+  `char_end`, now stored on every chunk by both ingestors), not from the fixed
+  chunker's overlap: the groundwork for other chunkers (ADR 0004). Chunks
+  ingested earlier read exactly as before; `sme-ingest-docsvc
+  --backfill-offsets` stores their offsets without re-embedding (#8)
+
 ## 2.8.0 — 2027-01-01
 
 The first release of 2027: SME Chatbot now serves MCP clients, so assistants and

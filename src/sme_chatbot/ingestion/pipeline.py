@@ -16,6 +16,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from sme_chatbot.index_params import CHUNK_OVERLAP, CHUNK_SIZE
+
 logger = logging.getLogger(__name__)
 
 # Document ids of the S3 source start with this; DocumentService ids (UUIDs) never do. It is
@@ -24,7 +26,7 @@ S3_DOCUMENT_ID_PREFIX = "s3-"
 
 # Metadata that says which content a chunk holds, not what the source says about its
 # document: refreshing a document's metadata never changes them.
-_CONTENT_KEYS = frozenset({"version_id", "version_number", "page", "chunk"})
+_CONTENT_KEYS = frozenset({"version_id", "version_number", "page", "chunk", "char_start", "char_end"})
 
 
 def index_document(
@@ -168,3 +170,81 @@ def remove_document(
         except Exception as exc:
             logger.warning("Failed to remove %s from the lexical index: %s", display_name, exc)
     return len(ids)
+
+
+# ---------------------------------------------------------------------------
+# Offset backfill (#8): char_start / char_end on chunks ingested before they were stored.
+# ---------------------------------------------------------------------------
+
+OFFSET_BACKFILL_BATCH = 500
+
+
+def fixed_layout_offsets(chunks: list[tuple[int, str]]) -> list[tuple[int, int]] | None:
+    """Offsets of one page's chunks, if they are exactly the fixed sliding window's output.
+
+    ``chunks`` is ``(chunk index, text)``. The window starts chunk *i* at
+    ``i * (CHUNK_SIZE - CHUNK_OVERLAP)``, so its offsets follow from the index and the
+    text's length alone. ``None`` when the chunks do not fit that layout (an index missing,
+    a short chunk before the last, an overlap that does not match): guessing there would
+    store wrong offsets, and ``read_pages`` is better off with the old join.
+    """
+    ordered = sorted(chunks)
+    if [index for index, _ in ordered] != list(range(len(ordered))):
+        return None
+    step = CHUNK_SIZE - CHUNK_OVERLAP
+    offsets = []
+    for position, (index, text) in enumerate(ordered):
+        last = position == len(ordered) - 1
+        if not last and len(text) != CHUNK_SIZE:
+            return None
+        if position and ordered[position - 1][1][-CHUNK_OVERLAP:] != text[:CHUNK_OVERLAP]:
+            return None
+        offsets.append((index * step, index * step + len(text)))
+    return offsets
+
+
+def backfill_offsets(collection, *, dry_run: bool = False, batch_size: int = OFFSET_BACKFILL_BATCH) -> dict[str, int]:
+    """Store ``char_start`` / ``char_end`` on every chunk that lacks them. Text and vectors stay.
+
+    A page is patched only as a whole, and only when its chunks fit the fixed chunker's
+    layout (``fixed_layout_offsets``); any other page is logged and left to the old join.
+    Returns counts: ``patched`` chunks, chunks already ``current``, ``skipped_pages``.
+    """
+    all_ids = collection.get(include=[])["ids"]
+    pages: dict[tuple, list[tuple[str, int, str]]] = {}
+    counts = {"patched": 0, "current": 0, "skipped_pages": 0}
+    for start in range(0, len(all_ids), batch_size):
+        got = collection.get(ids=all_ids[start : start + batch_size], include=["documents", "metadatas"])
+        for chunk_id, text, meta in zip(got["ids"], got["documents"], got["metadatas"], strict=True):
+            meta = meta or {}
+            if "char_start" in meta and "char_end" in meta:
+                counts["current"] += 1
+                continue
+            key = (meta.get("document_id"), meta.get("version_id"), meta.get("page"))
+            pages.setdefault(key, []).append((chunk_id, int(meta.get("chunk", 0)), text or ""))
+
+    updates: list[tuple[str, dict[str, int]]] = []
+    for (document_id, version_id, page), chunks in sorted(pages.items(), key=lambda item: str(item[0])):
+        offsets = fixed_layout_offsets([(index, text) for _, index, text in chunks])
+        if offsets is None:
+            counts["skipped_pages"] += 1
+            logger.warning(
+                "Not backfilling offsets of %s (version %s) page %s: its chunks are not the fixed "
+                "chunker's layout; read_pages keeps the old join there",
+                document_id,
+                version_id,
+                page,
+            )
+            continue
+        for (chunk_id, _, _), (char_start, char_end) in zip(sorted(chunks, key=lambda c: c[1]), offsets, strict=True):
+            updates.append((chunk_id, {"char_start": char_start, "char_end": char_end}))
+
+    counts["patched"] = len(updates)
+    if dry_run:
+        logger.info("[dry-run] would store offsets on %d chunks", len(updates))
+        return counts
+    for start in range(0, len(updates), batch_size):
+        batch = updates[start : start + batch_size]
+        collection.update(ids=[i for i, _ in batch], metadatas=[m for _, m in batch])
+    logger.info("Stored offsets on %d chunks", len(updates))
+    return counts

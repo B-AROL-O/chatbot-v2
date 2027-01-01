@@ -1,7 +1,8 @@
 """How the vector stores are built: the values ingestion and search must agree on.
 
 Ingestion embeds and chunks with them; the search tools embed the query with the
-same model, and ``read_pages`` rejoins a page's chunks by dropping their overlap.
+same model. ``read_pages`` rebuilds a page from each chunk's stored offsets, and drops
+``CHUNK_OVERLAP`` only for chunks stored before the offsets were (#8).
 Changing one means rebuilding every store.
 
 No imports, on purpose: the backend and the ingestors both load this module, and

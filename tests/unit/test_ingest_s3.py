@@ -232,6 +232,8 @@ def test_ingests_with_path_keys_and_s3_metadata(bucket, collection):
     assert meta["version_id"] == bucket.objects["manual/91123/A.pdf"]["etag"]
     assert meta["version_number"] == 1
     assert {"page", "chunk"} <= meta.keys()
+    for text, chunk_meta in zip(got["documents"], got["metadatas"], strict=True):
+        assert chunk_meta["char_end"] - chunk_meta["char_start"] == len(text)  # offsets, #8
 
 
 def test_second_run_skips_without_downloading(bucket, collection):

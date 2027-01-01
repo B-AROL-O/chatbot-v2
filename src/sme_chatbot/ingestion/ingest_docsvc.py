@@ -74,18 +74,32 @@ _MISSING_CREDS_GUIDANCE = (
 # manually, not shared, per the plan's decision to keep ingestion scripts
 # independent).
 # ---------------------------------------------------------------------------
-def chunk_text(text: str) -> list[str]:
+def chunk_spans(text: str) -> list[tuple[int, int]]:
+    """``(char_start, char_end)`` of each chunk within ``text``: the fixed sliding window.
+
+    Stored on every chunk, so ``read_pages`` rebuilds a page from where its chunks sit
+    rather than from this chunker's overlap (#8).
+    """
     if not text.strip():
         return []
-    chunks = []
+    spans = []
     start = 0
     while start < len(text):
         end = min(start + CHUNK_SIZE, len(text))
-        chunks.append(text[start:end])
+        spans.append((start, end))
         if end == len(text):
             break
         start = end - CHUNK_OVERLAP
-    return chunks
+    return spans
+
+
+def chunk_text(text: str) -> list[str]:
+    return [text[start:end] for start, end in chunk_spans(text)]
+
+
+def page_chunks(text: str) -> list[tuple[str, dict[str, int]]]:
+    """Each chunk of one page with its offsets, as chunk metadata (``char_start``, ``char_end``)."""
+    return [(text[start:end], {"char_start": start, "char_end": end}) for start, end in chunk_spans(text)]
 
 
 def _extract_docx_pages(path: Path) -> list[tuple[int, str]]:
@@ -214,6 +228,8 @@ _RESERVED_METADATA_KEYS = {
     "filename",
     "page",
     "chunk",
+    "char_start",
+    "char_end",
     # Written by sme-ingest-s3, whose --prune selects chunks by them: no
     # DocumentService document may claim them.
     "s3_bucket",
@@ -473,10 +489,10 @@ def _process_document(
     metadatas: list[dict[str, Any]] = []
 
     for page_num, text in pages:
-        for chunk_idx, chunk in enumerate(chunk_text(text)):
+        for chunk_idx, (chunk, offsets) in enumerate(page_chunks(text)):
             ids.append(_chunk_id(document_id, version_number, page_num, chunk_idx))
             documents.append(chunk)
-            metadatas.append({**base, "page": page_num, "chunk": chunk_idx})
+            metadatas.append({**base, "page": page_num, "chunk": chunk_idx, **offsets})
 
     if not ids:
         logger.warning("No chunks produced for %s (empty text); skipping", display_name)
@@ -792,6 +808,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--backfill-offsets",
+        action="store_true",
+        help=(
+            "Store each chunk's character offsets within its page on chunks ingested before "
+            "they were recorded (DocumentService and S3 alike), then exit. No DocumentService "
+            "access, no re-embedding. Combine with --dry-run to preview."
+        ),
+    )
+    parser.add_argument(
         "--page-size",
         type=int,
         default=50,
@@ -809,7 +834,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_arg_parser().parse_args(argv)
 
     if args.prune:
-        if args.backfill_tags or args.build_lexical_index:
+        if args.backfill_tags or args.build_lexical_index or args.backfill_offsets:
             print("--prune goes with a normal run, not with --backfill-tags or --build-lexical-index.", file=sys.stderr)
             return 2
         partial = [name for name in ("limit", "category", "source", "tag") if getattr(args, name) is not None]
@@ -826,6 +851,21 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Collection {COLLECTION_NAME!r} not found; ingest first.", file=sys.stderr)
             return 1
         build_lexical_index(collection, Path(config.LEXICAL_INDEX_PATH))
+        return 0
+
+    if args.backfill_offsets:
+        chroma = chromadb.PersistentClient(path=str(Path(config.CHROMA_DOCSVC_DIR)))
+        try:
+            collection = chroma.get_collection(COLLECTION_NAME)
+        except Exception:  # broad on purpose: chroma raises a bare error if missing
+            print(f"Collection {COLLECTION_NAME!r} not found; ingest first.", file=sys.stderr)
+            return 1
+        counts = pipeline.backfill_offsets(collection, dry_run=args.dry_run)
+        prefix = "[dry-run] would patch" if args.dry_run else "Patched"
+        print(
+            f"{prefix} {counts['patched']} chunks; {counts['current']} already had offsets; "
+            f"{counts['skipped_pages']} pages skipped (not the fixed chunker's layout)."
+        )
         return 0
 
     try:
