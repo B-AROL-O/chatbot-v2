@@ -175,6 +175,14 @@ Included once, from the ConfigMap template.
 {{- if and .Values.gradio.enabled (eq $authMode "jwt") }}
 {{- fail "gradio.enabled with config.AUTH_MODE=jwt: the Gradio frontend sends no bearer token, so every chat would get a 401. Set gradio.enabled: false and use your own client, or use AUTH_MODE=dev with the frontend kept internal" }}
 {{- end }}
+{{- $mcpOn := has (.Values.config.MCP_ENABLED | default false | toString | lower) (list "1" "true" "yes" "on") }}
+{{- if and $mcpOn (eq $authMode "jwt") (not .Values.config.MCP_RESOURCE_URL) }}
+{{- fail "config.MCP_ENABLED with AUTH_MODE=jwt needs config.MCP_RESOURCE_URL, the public URL of the MCP endpoint (e.g. https://chatbot.example.com/mcp): the backend would refuse to start" }}
+{{- end }}
+{{- $mcpHosts := list }}
+{{- range splitList "," (.Values.config.MCP_ALLOWED_HOSTS | default "" | toString) }}
+{{- $mcpHosts = append $mcpHosts (trim . | lower) }}
+{{- end }}
 {{- $apiServiceType := .Values.api.service.type | default "ClusterIP" }}
 {{- if and (ne $apiServiceType "ClusterIP") (ne $authMode "jwt") }}
 {{- fail (printf "api.service.type=%s makes the api reachable from outside the cluster, but config.AUTH_MODE is %q: that mode trusts every caller. Set AUTH_MODE=jwt to expose the api, or use ClusterIP" $apiServiceType $authMode) }}
@@ -189,6 +197,14 @@ Included once, from the ConfigMap template.
 {{- end }}
 {{- if .Values.ingress.enabled }}
 {{- range .Values.ingress.hosts }}
+{{- $host := .host | default "" | lower }}
+{{- $toApi := false }}
+{{- range .paths }}
+{{- if eq .backend "api" }}{{- $toApi = true }}{{- end }}
+{{- end }}
+{{- if and $mcpOn $toApi $host (not (or (has $host $mcpHosts) (has (printf "%s:*" $host) $mcpHosts))) }}
+{{- fail (printf "ingress host %s routes to the api with config.MCP_ENABLED, but config.MCP_ALLOWED_HOSTS does not list it: /mcp would answer 421 to every request. Add %s to MCP_ALLOWED_HOSTS" $host $host) }}
+{{- end }}
 {{- range .paths }}
 {{- if not (has .backend (list "gradio" "api")) }}
 {{- fail (printf "ingress path %s: backend must be gradio or api, not %q" .path .backend) }}

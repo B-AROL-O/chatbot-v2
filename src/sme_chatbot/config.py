@@ -203,6 +203,40 @@ DOCUMENTS_SYSTEM_PROMPT_FILE = os.environ.get("DOCUMENTS_SYSTEM_PROMPT_FILE", ""
 # that names no domain stops startup.
 ENABLED_DOMAINS = os.environ.get("ENABLED_DOMAINS", "").strip()
 
+# --- MCP endpoint (api/mcp_server.py, ADR 0008) -----------------------------
+
+# Serve the exposed domains' tools to MCP clients over streamable HTTP at /mcp, with
+# the same AUTH_MODE as /chat/message. Off by default: until the jwt claim mapping
+# lands, every authenticated caller (every caller in dev mode) sees the whole library.
+MCP_ENABLED = _get_bool("MCP_ENABLED", "false")
+# Comma-separated domain keys MCP exposes, among those ENABLED_DOMAINS keeps. Empty = all
+# of them. A key that names no enabled domain stops startup.
+MCP_ENABLED_DOMAINS = os.environ.get("MCP_ENABLED_DOMAINS", "").strip()
+# Public URL of the MCP endpoint as clients reach it, e.g. https://chatbot.example.com/mcp.
+# Required with AUTH_MODE=jwt: it is the resource of the OAuth Protected Resource Metadata
+# (RFC 9728) served at /.well-known/oauth-protected-resource/<path>.
+MCP_RESOURCE_URL = os.environ.get("MCP_RESOURCE_URL", "").strip()
+# Comma-separated OAuth scopes advertised to MCP clients (jwt mode), which request them when
+# they sign in, e.g. api://<api-app-id>/access_as_user. Tokens are not checked against them:
+# the audience, tenant and JWT_REQUIRED_ROLE checks of /chat/message apply.
+MCP_OAUTH_SCOPES = os.environ.get("MCP_OAUTH_SCOPES", "").strip()
+# Comma-separated Host header values the MCP endpoint accepts (DNS-rebinding protection);
+# "host:*" matches any port. localhost, 127.0.0.1 and [::1] on any port are always allowed.
+# Behind an ingress, add its public host name, e.g. chatbot.example.com.
+MCP_ALLOWED_HOSTS = os.environ.get("MCP_ALLOWED_HOSTS", "").strip()
+
+
+def check_mcp_settings(enabled: bool, auth_mode: str, resource_url: str) -> None:
+    """Refuse to start with MCP on in jwt mode but no public resource URL to advertise."""
+    if not enabled or auth_mode == "dev":
+        return
+    if not resource_url.startswith(("https://", "http://")):
+        raise ValueError(
+            "MCP_ENABLED with AUTH_MODE=jwt needs MCP_RESOURCE_URL, the public URL of the MCP "
+            f"endpoint (e.g. https://chatbot.example.com/mcp), got {resource_url!r}"
+        )
+
+
 # --- Retrieval (documents domain) -------------------------------------------
 
 # "hybrid" (dense + BM25 fused, the default) or "dense" (the pre-0.8 behaviour).

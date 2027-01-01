@@ -255,6 +255,14 @@ password. Add a line there if the frontend needs another. Key ones (full referen
 | `OTEL_METRICS_ENABLED` / `OTEL_LOGS_ENABLED` | `false` (default). Export metrics / log records over OTLP; see [Exporting metrics and logs over OTLP](#exporting-metrics-and-logs-over-otlp) |
 | `OTEL_EXPORTER_OTLP_*`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_METRIC_EXPORT_INTERVAL` | The standard OpenTelemetry SDK settings (endpoint, protocol, headers, TLS, timeout); `.env.example` lists them |
 
+### Serving MCP clients (`MCP_ENABLED`)
+
+Set `MCP_ENABLED=true` in `.env` and restart `chatbot-api`: MCP clients then
+connect to `http://localhost:8000/mcp` (the published port). From another host,
+add that host name to `MCP_ALLOWED_HOSTS`, or requests get `421`, and use
+`AUTH_MODE=jwt`: dev mode lets anyone who reaches the port read the whole
+library. See [`mcp-server.md`](mcp-server.md).
+
 ### Reranking search results (`RERANKER_MODEL`)
 
 With a cross-encoder set, for example `onnx-community/bge-reranker-v2-m3-ONNX`, every

@@ -69,7 +69,8 @@ def test_a_chat_exports_every_metric_with_its_unit_and_allowed_labels(app_client
     assert resp.status_code == 200
 
     exported = _metrics(reader)
-    specs = {spec.name: spec for spec in names.ALL_METRICS}
+    # Every metric but the MCP endpoint's, which only MCP traffic exports (test_mcp_endpoint.py).
+    specs = {spec.name: spec for spec in names.ALL_METRICS if not spec.name.startswith("sme_chatbot.mcp.")}
     assert set(exported) == set(specs)
     for name, metric in exported.items():
         assert metric.unit == specs[name].unit, name

@@ -67,6 +67,9 @@ SERVER_PORT = "server.port"
 SME_DOMAIN = "sme_chatbot.domain"
 #: How a chat request ended: one of the ``OUTCOME_*`` values below.
 SME_OUTCOME = "sme_chatbot.outcome"
+#: MCP method of a request to ``/mcp`` (``tools/call``, ``resources/read``, ...): one of
+#: ``MCP_METHODS``, else ``MCP_METHOD_OTHER``.
+SME_MCP_METHOD = "sme_chatbot.mcp.method"
 
 # --- Well-known attribute values ---------------------------------------------
 
@@ -93,6 +96,20 @@ OUTCOME_OK = "ok"
 OUTCOME_ROUND_LIMIT = "round_limit"
 OUTCOME_ERROR = "error"
 OUTCOME_DISCONNECTED = "disconnected"
+
+#: The MCP methods the backend handles; anything else is reported as ``MCP_METHOD_OTHER``.
+MCP_METHODS = frozenset(
+    {
+        "tools/list",
+        "tools/call",
+        "resources/list",
+        "resources/templates/list",
+        "resources/read",
+        "prompts/list",
+        "prompts/get",
+    }
+)
+MCP_METHOD_OTHER = "_OTHER"
 
 # --- Metrics -----------------------------------------------------------------------
 
@@ -209,6 +226,23 @@ SME_CHAT_REQUESTS = MetricSpec(
 )
 
 
+SME_MCP_REQUESTS = MetricSpec(
+    "sme_chatbot.mcp.requests",
+    "counter",
+    "{request}",
+    "MCP requests handled at /mcp, by method and outcome (ok, error).",
+    frozenset({SME_MCP_METHOD, SME_OUTCOME}),
+)
+SME_MCP_REQUEST_DURATION = MetricSpec(
+    "sme_chatbot.mcp.request.duration",
+    "histogram",
+    "s",
+    "Time to handle one MCP request at /mcp, by method; a tools/call includes the tool run.",
+    frozenset({SME_MCP_METHOD, ERROR_TYPE}),
+    GEN_AI_DURATION_BUCKETS,
+)
+
+
 def _stage(stage: str, description: str) -> MetricSpec:
     return MetricSpec(
         f"sme_chatbot.chat.{stage}.duration", "histogram", "s", description, _CHAT_STAGE_ATTRS, CHAT_DURATION_BUCKETS
@@ -241,6 +275,8 @@ ALL_METRICS: tuple[MetricSpec, ...] = (
     SME_CHAT_LLM_DURATION,
     SME_CHAT_TOOL_DURATION,
     SME_CHAT_TOOL_WALL_DURATION,
+    SME_MCP_REQUESTS,
+    SME_MCP_REQUEST_DURATION,
 )
 
 #: Union of every attribute key any metric may carry: the label allowlist.

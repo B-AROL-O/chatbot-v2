@@ -30,6 +30,7 @@ flowchart TD
     subgraph Clients
         Gradio["frontends/gradio_app.py<br/>Gradio UI (:7860)<br/>image chatbotv2-gradio"]
         EvalCli["sme-chatbot-eval<br/>(eval runner)"]
+        McpClient["MCP clients<br/>(Claude Code, Claude Desktop, ...)"]
     end
 
     subgraph Backend["src/sme_chatbot — FastAPI backend (:8000), image chatbotv2"]
@@ -37,6 +38,7 @@ flowchart TD
         Auth["api/auth.py<br/>AUTH_MODE = dev | jwt (fails closed)<br/>JWT_REQUIRED_ROLE<br/>→ RequestIdentity"]
         Scope["scope.machines → permitted serials<br/>(REQUIRE_SCOPE)"]
         Domains["core/domains.py<br/>ENABLED_DOMAINS<br/>DOCUMENTS_DOMAIN_* (key, title, prompt)"]
+        Mcp["api/mcp_server.py<br/>POST /mcp (streamable HTTP)<br/>(MCP_ENABLED)"]
         Loop["core/chat.py: stream_chat()<br/>streaming tool-call loop"]
         SQL["tools/cdo_sql.py<br/>query_cdo_db (read-only)"]
         CdoRag["tools/cdo_rag.py<br/>search_docs"]
@@ -64,6 +66,12 @@ flowchart TD
 
     Gradio -->|"GET /health<br/>POST /chat/message"| API
     EvalCli -->|"POST /chat/message"| API
+    McpClient -.->|"POST /mcp<br/>tools/list · tools/call"| Mcp
+    Mcp --> Auth
+    Mcp -.->|"tools of the exposed domains<br/>(no LLM)"| SQL
+    Mcp -.-> CdoRag
+    Mcp -.-> ManualsRag
+    Mcp -.->|"identity-bound"| DocsvcRag
     API --> Auth
     Auth -.-> Entra
     Auth --> Scope
@@ -95,6 +103,10 @@ flowchart TD
   will consume (§4.1 of the plan doc). `GET /health` is always
   unauthenticated; `GET /config` and `POST /chat/message` go through
   `api/auth.py`.
+- With `MCP_ENABLED`, MCP clients call the same tools directly at `/mcp`,
+  with the same auth and access filter and no LLM of ours in the loop: their
+  own model reasons over the results. Off by default; see
+  [ADR 0008](docs/adr/0008-mcp-server-inside-the-backend-raw-tools-only.md).
 - The request's `domain` picks the system prompt and toolset
   (`core/domains.py`); the LLM decides which of those tools to call, and the
   loop executes them and feeds the results back until the LLM answers.

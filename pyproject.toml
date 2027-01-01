@@ -45,6 +45,8 @@ backend = [
     "fastapi>=0.168",
     "httpx>=0.27",
     "langfuse>=4.14.0",
+    # MCP endpoint at /mcp (api/mcp_server.py, ADR 0008); imported only with MCP_ENABLED.
+    "mcp>=2.4",
     "openai>=2.41.1",
     # Optional OTLP export of metrics and logs (src/sme_chatbot/telemetry, issue #22).
     # Already in the lock through langfuse and chromadb; declared here because the
