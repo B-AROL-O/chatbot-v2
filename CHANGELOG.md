@@ -3,6 +3,38 @@
 Release notes for `chatbotv2/v*` releases. Each release is also listed on the
 [GitHub Releases page](https://github.com/B-AROL-O/chatbot-v2/releases).
 
+## 2.8.0 — 2027-01-01
+
+The first release of 2027: SME Chatbot now serves MCP clients, so assistants and
+agents that speak MCP can search the same documents as the chat, under the same
+access rules.
+
+New settings are off by default: with `MCP_ENABLED=false` the backend behaves as
+in 2.7.0. Nothing needs reindexing, and there is no step to take when upgrading.
+
+- `MCP_ENABLED`: the backend serves its retrieval tools to MCP clients at `/mcp`.
+  Clients can call each domain's tools, read a page of a library document
+  (`docsvc://documents/{filename}/page/{page}`) and the CDO schema
+  (`cdo://schema`) as resources, and get each domain's system prompt as a
+  prompt. The endpoint uses the chat endpoint's authentication: in `jwt` mode
+  it needs a bearer token and `MCP_RESOURCE_URL`, and `JWT_REQUIRED_ROLE` and
+  `REQUIRE_SCOPE` apply. Documents are filtered by the caller's identity, as in
+  chat. `MCP_ENABLED_DOMAINS` serves fewer domains than `ENABLED_DOMAINS`, and
+  requests for a host not in `MCP_ALLOWED_HOSTS` (localhost is always allowed)
+  get `421`. See `docs/procedures/mcp-server.md` and ADR 0008
+- MCP requests and tool calls are counted in the OTLP metrics
+  (`sme_chatbot.mcp.requests`, `sme_chatbot.mcp.request.duration`,
+  `gen_ai.execute_tool.duration`) and, with `LANGFUSE_ENABLED`, traced in
+  Langfuse
+- Helm chart 0.7.0: with `config.MCP_ENABLED`, the chart refuses to render in `jwt`
+  mode without `config.MCP_RESOURCE_URL`, or when an ingress host routed to the
+  backend is missing from `config.MCP_ALLOWED_HOSTS`. `values.yaml` shows the
+  MCP settings and the ingress paths for `/mcp` and its OAuth metadata
+- For maintainers: the release workflow's version check sorts a pre-release
+  before its release, so `2.8.0` is accepted after `2.8.0-rc.1` (#97)
+- New dependency: `mcp`, imported only with `MCP_ENABLED`. Dependency updates:
+  openai 3.76.1, fastapi 0.168.5, boto3 1.45.8
+
 ## 2.7.0 — 2026-12-26
 
 There is now one image per role instead of one for everything. The data stays as
